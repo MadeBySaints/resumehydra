@@ -937,7 +937,7 @@
     clear(els.editor);
     els.editor.appendChild(el('div', { class: 'empty' },
       el('h2', { text: 'Start your resume' }),
-      el('p', { text: 'Create a new resume or import an existing file (.json or .docx).' }),
+      el('p', { text: 'Create a new resume or import an existing file (.json, .docx or .pdf).' }),
       el('button', { type: 'button', class: 'btn btn-primary', text: 'New resume', onClick: newResume }),
       el('p', { class: 'empty-note', text: 'Your resumes stay on this computer. Nothing is uploaded unless you ask the AI assistant.' })
     ));

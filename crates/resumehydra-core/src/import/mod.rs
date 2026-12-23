@@ -1,4 +1,4 @@
-//! Import a resume from a file: native backup, JSON Resume, or DOCX.
+//! Import a resume from a file: native backup, JSON Resume, DOCX, or PDF.
 
 use std::fmt;
 
@@ -6,12 +6,14 @@ use crate::model::ResumeDocument;
 
 pub mod docx;
 pub mod jsonresume;
+pub mod pdf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportFormat {
     ResumeHydraJson,
     JsonResume,
     Docx,
+    Pdf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,9 @@ pub fn import_auto(bytes: &[u8], filename: Option<&str>) -> Result<ResumeDocumen
     if lower.ends_with(".docx") {
         return docx::import(bytes);
     }
+    if lower.ends_with(".pdf") {
+        return pdf::import(bytes);
+    }
     if lower.ends_with(".json") || lower.is_empty() {
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|e| ImportError(format!("not valid JSON: {e}")))?;
@@ -44,6 +49,6 @@ pub fn import_auto(bytes: &[u8], filename: Option<&str>) -> Result<ResumeDocumen
         return jsonresume::from_jsonresume(&value);
     }
     Err(ImportError(format!(
-        "cannot import a file named {filename:?}: expected .json or .docx"
+        "cannot import a file named {filename:?}: expected .json, .docx or .pdf"
     )))
 }

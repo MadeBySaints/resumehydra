@@ -29,7 +29,7 @@ your own computer.
   your length, entries or lines.
 - **Your data out**: export PDF, DOCX, Markdown, plain text, a self-contained
   HTML page, a lossless backup, or JSON Resume. Import JSON Resume, a backup,
-  or DOCX.
+  DOCX, or a text-based PDF. PDF import is a best-effort draft; review it.
 
 ## Install
 
@@ -136,7 +136,7 @@ resumehydra info <file>                             summary of a resume file
 resumehydra check <file> [--json]                   run the checks, print findings
 resumehydra migrate <file> [--write]                update an older file (--write keeps .bak)
 resumehydra export <file> --format <FORMAT> [--out PATH]
-resumehydra import <file.json|file.docx> [--out PATH]
+resumehydra import <file.json|file.docx|file.pdf> [--out PATH]
 ```
 
 `--format` is one of `pdf`, `docx`, `md`, `txt`, `html`, `json` (ResumeHydra

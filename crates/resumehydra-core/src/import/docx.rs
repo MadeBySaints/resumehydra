@@ -15,14 +15,14 @@ const MAX_ENTRY_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 
 #[derive(Debug, Clone, Default)]
-struct Para {
-    style: String,
-    bullet: bool,
-    text: String,
+pub(crate) struct Para {
+    pub(crate) style: String,
+    pub(crate) bullet: bool,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Section {
+pub(crate) enum Section {
     Summary,
     Skills,
     Experience,
@@ -86,6 +86,16 @@ pub fn import(bytes: &[u8]) -> Result<ResumeDocument, ImportError> {
         }
     }
 
+    build_document(paras, extra_texts, "DOCX")
+}
+
+/// Fill a new resume from a flat list of paragraphs. Shared by the DOCX and
+/// PDF importers. `label` names the file type in error messages.
+pub(crate) fn build_document(
+    paras: Vec<Para>,
+    extra_texts: Vec<String>,
+    label: &str,
+) -> Result<ResumeDocument, ImportError> {
     let mut basics = Basics::default();
     let mut headings = Headings::default();
     let mut summary = String::new();
@@ -200,7 +210,7 @@ pub fn import(bytes: &[u8]) -> Result<ResumeDocument, ImportError> {
 
     let visible_chars: usize = paras.iter().map(|p| p.text.trim().len()).sum();
     if visible_chars == 0 {
-        return Err(ImportError("the DOCX file has no text to import".into()));
+        return Err(ImportError(format!("the {label} file has no text to import")));
     }
 
     let title = if basics.name.trim().is_empty() {
@@ -343,7 +353,7 @@ fn normalize_heading(text: &str) -> String {
         .join(" ")
 }
 
-fn classify_heading(text: &str) -> Option<Section> {
+pub(crate) fn classify_heading(text: &str) -> Option<Section> {
     let key = normalize_heading(text);
     match key.as_str() {
         "summary" | "professional summary" | "profile" | "objective" | "about" | "about me"
@@ -361,7 +371,8 @@ fn classify_heading(text: &str) -> Option<Section> {
         }
         "education" | "academics" | "academic background" => Some(Section::Education),
         "certifications" | "certificates" | "licenses" | "licenses & certifications"
-        | "certifications & licenses" => Some(Section::Certifications),
+        | "licenses and certifications" | "certifications & licenses"
+        | "certifications and licenses" => Some(Section::Certifications),
         _ => None,
     }
 }
@@ -469,7 +480,7 @@ fn extract_email(text: &str) -> Option<String> {
     None
 }
 
-fn looks_like_url(text: &str) -> bool {
+pub(crate) fn looks_like_url(text: &str) -> bool {
     let text = text.trim();
     if text.is_empty()
         || text.contains('@')
@@ -538,7 +549,7 @@ fn is_phone_like(text: &str) -> bool {
 // Dates
 // ---------------------------------------------------------------------------
 
-fn has_year(text: &str) -> bool {
+pub(crate) fn has_year(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i + 4 <= bytes.len() {
@@ -562,7 +573,7 @@ fn has_year(text: &str) -> bool {
     false
 }
 
-fn is_date_line(text: &str) -> bool {
+pub(crate) fn is_date_line(text: &str) -> bool {
     let text = text.trim();
     if text.is_empty() || text.len() > 80 {
         return false;
@@ -574,6 +585,7 @@ fn is_date_line(text: &str) -> bool {
     if !has_year(text) {
         return false;
     }
+    // Drop parenthetical notes such as "(seasonal)" or "(contract)".
     // A date line contains only dates, month names and separators. This keeps
     // a sentence that happens to mention a year from being read as dates.
     const MONTHS: [&str; 16] = [
@@ -582,6 +594,9 @@ fn is_date_line(text: &str) -> bool {
     ];
     const MONTHS_SHORT: [&str; 8] = ["jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"];
     for raw in text.split_whitespace() {
+        if raw.starts_with('(') && raw.ends_with(')') {
+            continue;
+        }
         let token = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '(' | ')' | '[' | ']'));
         if token.is_empty() {
             continue;
@@ -616,7 +631,7 @@ fn is_current_word(text: &str) -> bool {
 
 /// Split "2019 to 2022" or "February 2019 – January 2022" into start, end and
 /// a "current" flag. A single value goes into start.
-fn split_date_range(text: &str) -> (String, String, bool) {
+pub(crate) fn split_date_range(text: &str) -> (String, String, bool) {
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
     for separator in [" to ", " until ", " – ", " — ", " - ", "–", "—"] {
@@ -653,7 +668,7 @@ fn join_texts(body: &[Para]) -> String {
         .join(" ")
 }
 
-fn strip_bullet_marker(text: &str) -> &str {
+pub(crate) fn strip_bullet_marker(text: &str) -> &str {
     let text = text.trim_start();
     for marker in ["• ", "- ", "* ", "– ", "— ", "· "] {
         if let Some(rest) = text.strip_prefix(marker) {
@@ -851,24 +866,34 @@ fn parse_job_heading(heading: &str) -> (String, String, String) {
         let location = parts.iter().skip(1).cloned().collect::<Vec<_>>().join(", ");
         return (role, company, location);
     }
-    let parts: Vec<&str> = heading
+    let mut parts: Vec<String> = heading
         .split(", ")
         .map(str::trim)
         .filter(|part| !part.is_empty())
+        .map(String::from)
         .collect();
+    // Keep corporate suffixes such as "Inc." with the company name.
+    if parts.len() >= 3 {
+        let last = parts
+            .last()
+            .map(|part| part.trim_end_matches('.').to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            last.as_str(),
+            "inc" | "llc" | "ltd" | "co" | "corp" | "plc" | "llp" | "lllp"
+        ) {
+            if let Some(suffix) = parts.pop() {
+                if let Some(company) = parts.pop() {
+                    parts.push(format!("{company}, {suffix}"));
+                }
+            }
+        }
+    }
     match parts.len() {
         0 => (String::new(), String::new(), String::new()),
-        1 => (String::new(), parts[0].to_string(), String::new()),
-        2 => (
-            parts[0].to_string(),
-            parts[1].to_string(),
-            String::new(),
-        ),
-        _ => (
-            parts[0].to_string(),
-            parts[1].to_string(),
-            parts[2..].join(", "),
-        ),
+        1 => (String::new(), parts[0].clone(), String::new()),
+        2 => (parts[0].clone(), parts[1].clone(), String::new()),
+        _ => (parts[0].clone(), parts[1].clone(), parts[2..].join(", ")),
     }
 }
 

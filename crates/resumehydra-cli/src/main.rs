@@ -82,9 +82,9 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         out: Option<PathBuf>,
     },
-    /// Import a resume from JSON Resume, a ResumeHydra backup, or DOCX
+    /// Import a resume from JSON Resume, a ResumeHydra backup, DOCX, or PDF
     Import {
-        /// File to import (.json or .docx)
+        /// File to import (.json, .docx or .pdf)
         source: PathBuf,
         /// Where to write the new resume file (default: next to the source)
         #[arg(long, value_name = "PATH")]
