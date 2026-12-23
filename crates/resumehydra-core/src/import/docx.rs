@@ -123,11 +123,32 @@ pub(crate) fn build_document(
         basics.name = first.clone();
         pre_index = 1;
     }
-    if pre_index < preamble_texts.len() {
-        let candidate = &preamble_texts[pre_index];
-        if !looks_like_contact(candidate) {
-            basics.headline = candidate.clone();
+    if pre_index < preamble_texts.len() && !looks_like_contact(&preamble_texts[pre_index]) {
+        let head_line = &preamble_texts[pre_index];
+        basics.headline = head_line.clone();
+        let mut wrapped = head_line.split_whitespace().count() >= 6
+            && head_line
+                .chars()
+                .last()
+                .map(|c| c.is_lowercase())
+                .unwrap_or(false);
+        pre_index += 1;
+        // A long headline can wrap over several lines in a PDF. Continue
+        // while the last line reads like an unfinished sentence fragment.
+        while wrapped
+            && pre_index < preamble_texts.len()
+            && !looks_like_contact(&preamble_texts[pre_index])
+        {
+            let candidate = &preamble_texts[pre_index];
+            basics.headline.push(' ');
+            basics.headline.push_str(candidate);
             pre_index += 1;
+            wrapped = candidate.split_whitespace().count() >= 6
+                && candidate
+                    .chars()
+                    .last()
+                    .map(|c| c.is_lowercase())
+                    .unwrap_or(false);
         }
     }
     let mut contact_candidates: Vec<String> = preamble_texts[pre_index..].to_vec();

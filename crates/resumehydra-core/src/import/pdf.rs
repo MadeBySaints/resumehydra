@@ -263,57 +263,34 @@ fn is_unknown_heading(text: &str) -> bool {
     letters.len() >= 6 && letters.iter().all(|c| c.is_uppercase())
 }
 
-/// A title-case heading set in a larger font than the body text, such as an
-/// unknown section title. Job headings are skipped because a date line often
-/// follows them.
-fn is_title_heading(text: &str, size: f64, body_size: f64) -> bool {
-    if body_size <= 0.0 || size < body_size * 1.12 {
-        return false;
-    }
-    let text = text.trim();
-    if text.len() < 3 || text.len() > 50 || text.ends_with(['.', ',', ';', ':']) {
-        return false;
-    }
-    if text.contains(',') || docx::has_year(text) {
-        return false;
-    }
-    let words = text.split_whitespace().count();
-    if words == 0 || words > 6 {
-        return false;
-    }
-    text.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+/// Title-case section names that are not part of the fixed resume model.
+fn is_common_custom_heading(text: &str) -> bool {
+    let key = text
+        .trim()
+        .trim_end_matches(':')
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        key.as_str(),
+        "additional information" | "work authorization" | "authorization" | "volunteer"
+            | "volunteering" | "volunteer experience" | "awards" | "honors"
+            | "awards & honors" | "awards and honors" | "languages" | "interests"
+            | "hobbies" | "references" | "publications" | "training" | "courses"
+            | "activities" | "leadership" | "accomplishments" | "achievements"
+            | "professional development" | "security clearance"
+    )
 }
 
-fn is_heading_at(lines: &[Line], index: usize, body_size: f64) -> bool {
-    let line = &lines[index];
-    let text = &line.text;
+fn is_heading_at(lines: &[Line], index: usize) -> bool {
+    let text = &lines[index].text;
     if split_bullet(text).is_some() {
         return false;
     }
-    if docx::classify_heading(text).is_some() || is_unknown_heading(text) {
-        return true;
-    }
-    let next_is_date = lines
-        .get(index + 1)
-        .map(|next| docx::is_date_line(&next.text))
-        .unwrap_or(false);
-    !next_is_date && is_title_heading(text, line.size, body_size)
-}
-
-fn body_size_of(lines: &[Line]) -> f64 {
-    if lines.is_empty() {
-        return 0.0;
-    }
-    let mut sizes: Vec<f64> = lines
-        .iter()
-        .map(|line| line.size)
-        .filter(|size| size.is_finite() && *size > 0.0)
-        .collect();
-    if sizes.is_empty() {
-        return 0.0;
-    }
-    sizes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    sizes[sizes.len() / 2]
+    docx::classify_heading(text).is_some()
+        || is_common_custom_heading(text)
+        || is_unknown_heading(text)
 }
 
 /// Import a `.pdf` file into a new resume document.
@@ -365,11 +342,10 @@ fn build_paras(lines: &[Line], max_right: f64) -> Vec<Para> {
     let first_known = lines.iter().position(|line| {
         split_bullet(&line.text).is_none() && docx::classify_heading(&line.text).is_some()
     });
-    let body_size = body_size_of(lines);
     let first_heading = match first_known {
         Some(index) => index,
         None => (3..lines.len())
-            .find(|&index| is_heading_at(lines, index, body_size))
+            .find(|&index| is_heading_at(lines, index))
             .unwrap_or(lines.len()),
     };
 
@@ -386,7 +362,7 @@ fn build_paras(lines: &[Line], max_right: f64) -> Vec<Para> {
         let kind = docx::classify_heading(&heading_text);
         let body_start = cursor + 1;
         let mut body_end = body_start;
-        while body_end < lines.len() && !is_heading_at(lines, body_end, body_size) {
+        while body_end < lines.len() && !is_heading_at(lines, body_end) {
             body_end += 1;
         }
         let body = &lines[body_start..body_end];
@@ -517,7 +493,8 @@ fn flows_into(prev: &Logical, line: &Line, max_right: f64) -> bool {
     {
         return true;
     }
-    prev.right >= max_right - 2.5 * prev.size.max(1.0)
+    !prev.bullet
+        && prev.right >= max_right - 2.5 * prev.size.max(1.0)
         && !prev_text.ends_with(['.', '!', '?', ':'])
 }
 
@@ -691,7 +668,9 @@ fn experience_tokens(body: &[Line], max_right: f64) -> Vec<ExpToken> {
             });
             continue;
         }
-        if let Some((head, date)) = split_trailing_date(raw) {
+        // Some PDFs separate company and city with a pipe: "Company | City, ST".
+        let normalized = raw.replace(" | ", ", ");
+        if let Some((head, date)) = split_trailing_date(&normalized) {
             tokens.push(ExpToken::Plain {
                 text: head,
                 right: f64::NEG_INFINITY,
@@ -700,8 +679,8 @@ fn experience_tokens(body: &[Line], max_right: f64) -> Vec<ExpToken> {
             tokens.push(ExpToken::Date(date));
             continue;
         }
-        if docx::is_date_line(raw) {
-            tokens.push(ExpToken::Date(raw.to_string()));
+        if docx::is_date_line(&normalized) {
+            tokens.push(ExpToken::Date(normalized));
             continue;
         }
         let prev_logical = match tokens.last() {
@@ -742,12 +721,48 @@ fn experience_tokens(body: &[Line], max_right: f64) -> Vec<ExpToken> {
             }
         }
         tokens.push(ExpToken::Plain {
-            text: raw.to_string(),
+            text: normalized,
             right: line.right,
             size: line.size,
         });
     }
     tokens
+}
+
+/// True when a heading line is followed by a company line and then a date
+/// line, as in "Role" / "Company, City, ST" / "Dates".
+fn heading_chain_before_date(tokens: &[ExpToken], index: usize) -> bool {
+    if !matches!(tokens.get(index), Some(ExpToken::Plain { .. })) {
+        return false;
+    }
+    let mut k = index + 1;
+    let mut saw_company = false;
+    while let Some(ExpToken::Plain { text, .. }) = tokens.get(k) {
+        let company_with_place = text.contains(", ") || {
+            let last = last_word_lower(text);
+            matches!(
+                last.as_str(),
+                "inc" | "co" | "corp" | "ltd" | "llc" | "llp" | "plc"
+            )
+        };
+        if !company_with_place || !looks_like_company(text) {
+            return false;
+        }
+        saw_company = true;
+        k += 1;
+    }
+    saw_company && matches!(tokens.get(k), Some(ExpToken::Date(_)))
+}
+
+fn append_heading_text(out: &mut Vec<Para>, text: &str) {
+    if let Some(last) = out.last_mut() {
+        if !last.bullet {
+            last.text.push_str(", ");
+            last.text.push_str(text);
+            return;
+        }
+    }
+    out.push(plain(text.to_string()));
 }
 
 fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
@@ -756,6 +771,7 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
     let mut bullets_started = false;
     let mut after_date = false;
     let mut pending_heading = false;
+    let mut loose_heading = false;
     let mut index = 0;
     while index < tokens.len() {
         match &tokens[index] {
@@ -766,12 +782,7 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
                 if let Some(ExpToken::Plain { text, .. }) = tokens.get(index + 1) {
                     if looks_like_company(text) {
                         if pending_heading {
-                            if let Some(last) = out.last_mut() {
-                                if !last.bullet {
-                                    last.text.push_str(", ");
-                                    last.text.push_str(text);
-                                }
-                            }
+                            append_heading_text(&mut out, text);
                         } else {
                             out.push(plain(text.clone()));
                         }
@@ -779,6 +790,7 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
                         bullets_started = true;
                         after_date = false;
                         pending_heading = false;
+                        loose_heading = false;
                         index += 2;
                         continue;
                     }
@@ -787,6 +799,7 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
                 after_date = true;
                 bullets_started = false;
                 pending_heading = false;
+                loose_heading = false;
                 index += 1;
             }
             ExpToken::Bullet { text } => {
@@ -794,16 +807,23 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
                 bullets_started = true;
                 after_date = false;
                 pending_heading = false;
+                loose_heading = false;
                 index += 1;
             }
             ExpToken::Plain { text, .. } => {
                 let next_is_date = matches!(tokens.get(index + 1), Some(ExpToken::Date(_)));
-                if next_is_date {
-                    // A heading line; the date that follows starts the entry.
-                    out.push(plain(text.clone()));
+                let starts_heading =
+                    next_is_date || heading_chain_before_date(&tokens, index);
+                if starts_heading {
+                    if loose_heading {
+                        append_heading_text(&mut out, text);
+                    } else {
+                        out.push(plain(text.clone()));
+                    }
                     bullets_started = false;
                     after_date = false;
-                    pending_heading = true;
+                    pending_heading = next_is_date;
+                    loose_heading = true;
                 } else if bullets_started || after_date {
                     let is_summary =
                         after_date && !bullets_started && text.trim_end().ends_with('.');
@@ -815,9 +835,14 @@ fn experience_paras(body: &[Line], max_right: f64) -> Vec<Para> {
                     bullets_started = true;
                     after_date = false;
                     pending_heading = false;
+                    loose_heading = false;
+                } else if loose_heading {
+                    append_heading_text(&mut out, text);
+                    pending_heading = false;
                 } else {
                     out.push(plain(text.clone()));
                     pending_heading = false;
+                    loose_heading = true;
                 }
                 index += 1;
             }
@@ -849,6 +874,18 @@ fn normalize_education_line(text: &str) -> String {
 
 fn education_paras(body: &[Line], max_right: f64) -> Vec<Para> {
     let mut out = Vec::new();
+    let mut buffer: Vec<String> = Vec::new();
+    let flush = |buffer: &mut Vec<String>, out: &mut Vec<Para>| {
+        if buffer.is_empty() {
+            return;
+        }
+        let joined = buffer.join(", ");
+        buffer.clear();
+        let normalized = normalize_education_line(&joined);
+        if !normalized.is_empty() {
+            out.push(plain(normalized));
+        }
+    };
     for item in logical_lines(body, max_right, false) {
         let text = item.text.trim();
         if text.is_empty() {
@@ -861,11 +898,12 @@ fn education_paras(body: &[Line], max_right: f64) -> Vec<Para> {
         ) {
             continue;
         }
-        let normalized = normalize_education_line(text);
-        if !normalized.is_empty() {
-            out.push(plain(normalized));
+        buffer.push(text.to_string());
+        if split_trailing_date(text).is_some() || docx::is_date_line(text) {
+            flush(&mut buffer, &mut out);
         }
     }
+    flush(&mut buffer, &mut out);
     out
 }
 
@@ -1152,5 +1190,101 @@ mod tests {
         assert_eq!(imported.custom_sections.len(), 1);
         assert_eq!(imported.custom_sections[0].title, "ADDITIONAL INFORMATION");
         assert_eq!(imported.custom_sections[0].items, vec!["Fork Lift"]);
+    }
+
+    #[test]
+    fn title_case_pdf_lines_keep_experience_education_and_certifications() {
+        let lines = vec![
+            visual("Taylor Example", 200.0, 20.0),
+            visual(
+                "Equipment Operator & Supervisor with over a decade of experience in public course and private",
+                540.0,
+                10.5,
+            ),
+            visual(
+                "country club settings. Experienced utility pole inspection foreman.",
+                430.0,
+                10.5,
+            ),
+            visual(
+                "Sampletown, PA 18000 | +1 555 0100 | taylor@example.com",
+                320.0,
+                9.0,
+            ),
+            visual("Summary", 60.0, 12.0),
+            visual("Versatile supervisor with 20+ years of experience.", 450.0, 10.0),
+            visual("Work Authorization", 140.0, 12.0),
+            visual("Authorized to work in the US for any employer", 420.0, 10.0),
+            visual("Work Experience", 120.0, 12.0),
+            visual("Equipment Operator", 130.0, 11.0),
+            visual("Example Country Club | Sampletown, PA", 230.0, 10.5),
+            visual("• Performed turf and grounds care.", 420.0, 10.0),
+            visual("Field Supervisor", 100.0, 11.0),
+            visual("Example Works | Sampletown, PA", 210.0, 10.5),
+            visual("September 2025", 100.0, 10.0),
+            visual("• Oversaw daily operations for a regional office", 430.0, 10.0),
+            visual("Education", 80.0, 12.0),
+            visual("High school", 80.0, 11.0),
+            visual("Sample Valley Jshs | Sampletown, PA", 220.0, 10.5),
+            visual("September 1997 to June 2003", 180.0, 10.0),
+            visual("Upper secondary education", 150.0, 10.0),
+            visual("Licenses and Certifications", 190.0, 12.0),
+            visual("Driver's License", 90.0, 11.0),
+            visual("Skills", 50.0, 12.0),
+            visual("Talent Acquisition DOT Compliance", 300.0, 10.0),
+            visual("Additional Information", 170.0, 12.0),
+            visual("Machine Skills", 100.0, 11.0),
+            visual("Fork Lift", 50.0, 10.0),
+        ];
+        let max_right = lines
+            .iter()
+            .map(|line| line.right)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let paras = build_paras(&lines, max_right);
+        let imported = docx::build_document(paras, Vec::new(), "PDF").expect("import");
+        assert_eq!(
+            imported.basics.headline,
+            "Equipment Operator & Supervisor with over a decade of experience in public course and private country club settings. Experienced utility pole inspection foreman."
+        );
+        assert_eq!(imported.basics.email, "taylor@example.com");
+        assert_eq!(imported.basics.location, "Sampletown, PA 18000");
+        assert_eq!(imported.summary, "Versatile supervisor with 20+ years of experience.");
+        assert_eq!(imported.experience.len(), 2);
+        assert_eq!(imported.experience[0].role, "Equipment Operator");
+        assert_eq!(imported.experience[0].company, "Example Country Club");
+        assert_eq!(imported.experience[0].location, "Sampletown, PA");
+        assert_eq!(imported.experience[0].bullets.len(), 1);
+        assert_eq!(imported.experience[1].role, "Field Supervisor");
+        assert_eq!(imported.experience[1].company, "Example Works");
+        assert_eq!(imported.experience[1].location, "Sampletown, PA");
+        assert_eq!(imported.experience[1].start, "September 2025");
+        assert_eq!(imported.experience[1].end, "");
+        assert_eq!(imported.experience[1].bullets.len(), 1);
+        assert_eq!(imported.education.len(), 1);
+        assert_eq!(imported.education[0].degree, "High school");
+        assert_eq!(
+            imported.education[0].institution,
+            "Sample Valley Jshs, Sampletown, PA"
+        );
+        assert_eq!(imported.education[0].start, "September 1997");
+        assert_eq!(imported.education[0].end, "June 2003");
+        assert_eq!(imported.certifications.len(), 1);
+        assert_eq!(imported.certifications[0].name, "Driver's License");
+        assert_eq!(imported.skills.len(), 1);
+        assert_eq!(
+            imported.skills[0].keywords,
+            vec!["Talent Acquisition DOT Compliance"]
+        );
+        assert_eq!(imported.custom_sections.len(), 2);
+        assert_eq!(imported.custom_sections[0].title, "Work Authorization");
+        assert_eq!(
+            imported.custom_sections[0].items,
+            vec!["Authorized to work in the US for any employer"]
+        );
+        assert_eq!(imported.custom_sections[1].title, "Additional Information");
+        assert_eq!(
+            imported.custom_sections[1].items,
+            vec!["Machine Skills", "Fork Lift"]
+        );
     }
 }
