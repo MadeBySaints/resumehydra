@@ -92,6 +92,12 @@ pub fn render(doc: &ResumeDocument) -> Result<Vec<u8>, ExportError> {
     Ok(out)
 }
 
+/// Number of pages this resume takes in the exported PDF. The app shows it in
+/// the length guide. It never limits or trims the resume.
+pub fn page_count(doc: &ResumeDocument) -> usize {
+    compose(doc).pages.len()
+}
+
 fn info_object(doc: &ResumeDocument) -> String {
     let name = doc.basics.name.trim();
     let title = if !doc.title.trim().is_empty() {
@@ -812,6 +818,42 @@ mod tests {
         assert_eq!(text.matches("/Type /Page /Parent").count() >= 2, true);
         assert!(text.contains("Bullet number 120"));
         assert!(text.contains("Bullet number 1:"));
+    }
+
+    #[test]
+    fn page_count_matches_the_rendered_pdf() {
+        let doc = sample_doc();
+        assert_eq!(page_count(&doc), 1);
+        let mut long = sample_doc();
+        long.experience = vec![ExperienceEntry {
+            id: "exp-long".into(),
+            company: "Long Example Corp".into(),
+            role: "Developer".into(),
+            start: "2020".into(),
+            end: "present".into(),
+            is_current: true,
+            bullets: (1..=120)
+                .map(|index| format!("Bullet number {index}: shipped a small feature and wrote a test for it."))
+                .collect(),
+            ..Default::default()
+        }];
+        let bytes = render(&long).unwrap();
+        let text = pdf_text(&bytes);
+        let count_line = text
+            .lines()
+            .find(|line| line.contains("/Count ") && line.contains("/Kids"))
+            .unwrap();
+        let count: usize = count_line
+            .split("/Count ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(page_count(&long) >= 2);
+        assert_eq!(page_count(&long), count);
     }
 
     #[test]

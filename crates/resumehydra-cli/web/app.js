@@ -23,6 +23,10 @@
     findings: [],
     checksLoading: false,
     checksError: '',
+    lengthSeq: 0,
+    lengthTimer: null,
+    lengthPages: null,
+    lengthError: '',
     ai: {
       config: null,
       loading: false,
@@ -179,6 +183,7 @@
     scheduleSave(SAVE_DEBOUNCE_MS);
     renderPreview();
     scheduleChecks();
+    scheduleLength();
   }
 
   function structuralChange(mutator) {
@@ -416,6 +421,82 @@
     els.findings.appendChild(list);
   }
 
+  /* ---------------- length guide ---------------- */
+
+  const LENGTH_DEFAULT_TIP = 'A good place to stop for most people is 1 to 2 pages. You can write any length: there is no limit.';
+
+  function scheduleLength() {
+    clearTimeout(state.lengthTimer);
+    state.lengthTimer = window.setTimeout(function () {
+      state.lengthTimer = null;
+      runLength();
+    }, CHECK_DEBOUNCE_MS);
+  }
+
+  async function runLength() {
+    if (!state.doc) return;
+    const seq = state.lengthSeq + 1;
+    state.lengthSeq = seq;
+    const epoch = state.docEpoch;
+    const doc = state.doc;
+    try {
+      const response = await fetch('/api/length', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(doc),
+      });
+      if (!response.ok) throw new Error(await errorMessage(response));
+      const data = await response.json();
+      if (seq === state.lengthSeq && epoch === state.docEpoch) {
+        state.lengthPages = data && typeof data.pages === 'number' && data.pages > 0 ? data.pages : null;
+        state.lengthError = '';
+      }
+    } catch (err) {
+      if (seq === state.lengthSeq && epoch === state.docEpoch) {
+        state.lengthPages = null;
+        state.lengthError = err.message || 'unknown error';
+      }
+    }
+    if (seq === state.lengthSeq) renderLength();
+  }
+
+  function lengthTip(pages) {
+    if (!pages) return LENGTH_DEFAULT_TIP;
+    if (pages === 1) return 'A good place to stop for most people is 1 to 2 pages. You can add more if it helps. There is no limit.';
+    if (pages === 2) return '2 pages is a common length. A good place to stop for most people is 1 to 2 pages. Go past 2 pages only if the content needs it. There is no limit.';
+    return pages + ' pages is long for most people. Trim what does not help, or keep it if the content matters. There is no limit: ResumeHydra never stops you.';
+  }
+
+  function renderLength() {
+    if (!els.lengthPages || !els.lengthTip) return;
+    if (!state.doc) {
+      els.lengthPages.textContent = '';
+      els.lengthTip.textContent = LENGTH_DEFAULT_TIP;
+      return;
+    }
+    if (state.lengthPages) {
+      els.lengthPages.textContent = state.lengthPages + (state.lengthPages === 1 ? ' page' : ' pages') + ' in the PDF export';
+    } else if (state.lengthError) {
+      els.lengthPages.textContent = 'Length not available';
+    } else {
+      els.lengthPages.textContent = 'Counting\u2026';
+    }
+    els.lengthTip.textContent = lengthTip(state.lengthPages);
+  }
+
+  function openGuide() {
+    if (!els.guideDialog) return;
+    if (!els.guideDialog.open) {
+      try { els.guideDialog.showModal(); } catch (err) { els.guideDialog.setAttribute('open', ''); }
+    }
+  }
+
+  function closeGuide() {
+    if (!els.guideDialog || !els.guideDialog.open) return;
+    if (typeof els.guideDialog.close === 'function') els.guideDialog.close();
+    else els.guideDialog.removeAttribute('open');
+  }
+
   /* ---------------- form helpers ---------------- */
 
   function labeled(labelText, control, opts) {
@@ -600,7 +681,9 @@
       path: 'summary',
       placeholder: 'A short paragraph about what you do and what you are good at.',
     });
-    return card('Summary', 'Two or three sentences', labeled('Summary text', area));
+    return card('Summary', 'Two or three sentences', labeled('Summary text', area, {
+      hint: 'Two or three sentences: what you do, what you are good at, and one proof point. Example: "Software engineer who builds web apps end to end and explains technical work in plain English."',
+    }));
   }
 
   function renderSkills(doc) {
@@ -693,7 +776,7 @@
           rows: 5,
           path: 'experience[' + index + '].bullets',
           placeholder: 'One bullet per line',
-        }), { hint: 'One bullet per line.' })
+        }), { hint: 'One bullet per line. Press Enter to add another line. Start with an action verb and add the result when you know it. Two to five bullets is a good place to stop for one job. Open Resume guide for examples.' })
       ));
     });
     body.appendChild(addButton('Add experience', function () {
@@ -704,7 +787,7 @@
         });
       });
     }));
-    return card('Experience', 'Jobs, contracts and independent work', body);
+    return card('Experience', 'Jobs, contracts and independent work. Newest first; use + Add experience for each job.', body);
   }
 
   function renderEarlierWork(doc) {
@@ -1076,6 +1159,11 @@
     state.checksLoading = false;
     state.checksError = '';
     state.findings = [];
+    state.lengthSeq += 1;
+    state.lengthPages = null;
+    state.lengthError = '';
+    clearTimeout(state.lengthTimer);
+    state.lengthTimer = null;
     clearTimeout(state.saveTimer);
     state.saveTimer = null;
     clearTimeout(state.checksTimer);
@@ -1088,8 +1176,10 @@
     updateControls();
     setStatus('saved');
     renderFindings();
+    renderLength();
     resetAiForDocument();
     runChecks();
+    runLength();
   }
 
   async function selectResume(id) {
@@ -1311,6 +1401,7 @@
     renderEditor();
     renderPreview();
     scheduleChecks();
+    scheduleLength();
     scheduleSave(200);
     setStatus('unsaved');
     renderAiStatus();
@@ -1633,6 +1724,13 @@
   /* ---------------- events ---------------- */
 
   function bindEvents() {
+    if (els.btnGuide) els.btnGuide.addEventListener('click', openGuide);
+    if (els.guideClose) els.guideClose.addEventListener('click', closeGuide);
+    if (els.guideDialog) {
+      els.guideDialog.addEventListener('click', function (event) {
+        if (event.target === els.guideDialog) closeGuide();
+      });
+    }
     if (els.btnAiSettings) els.btnAiSettings.addEventListener('click', function () { openAiDialog(); });
     if (els.aiAsk) els.aiAsk.addEventListener('click', askAi);
     if (els.aiDialogClose) els.aiDialogClose.addEventListener('click', closeAiDialog);
@@ -1768,6 +1866,11 @@
     els.checksStatus = document.getElementById('checks-status');
     els.findings = document.getElementById('findings');
     els.toasts = document.getElementById('toasts');
+    els.btnGuide = document.getElementById('btn-guide');
+    els.guideDialog = document.getElementById('guide-dialog');
+    els.guideClose = document.getElementById('guide-close');
+    els.lengthPages = document.getElementById('length-pages');
+    els.lengthTip = document.getElementById('length-tip');
     els.btnAiSettings = document.getElementById('btn-ai-settings');
     els.aiStatus = document.getElementById('ai-status');
     els.aiInstruction = document.getElementById('ai-instruction');
@@ -1792,6 +1895,7 @@
     updateControls();
     updateAiControls();
     renderAiStatus();
+    renderLength();
     setStatus('idle');
     boot();
   }

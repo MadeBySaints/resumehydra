@@ -519,6 +519,30 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
             }
         }
 
+        ["api", "length"] => {
+            if method != "POST" {
+                return method_not_allowed(request, "POST");
+            }
+            if !is_json_type(content_type) {
+                return respond_error(request, 415, "expected Content-Type: application/json");
+            }
+            let body = match read_body(&mut request, MAX_JSON_BODY) {
+                Ok(body) => body,
+                Err((status, message)) => return respond_error(request, status, message),
+            };
+            let value: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(e) => return respond_error(request, 400, format!("invalid JSON body: {e}")),
+            };
+            match version::parse_document_value(value) {
+                Ok(doc) => {
+                    let pages = export::pdf::page_count(&doc);
+                    respond_json(request, 200, &serde_json::json!({ "pages": pages }))
+                }
+                Err(e) => respond_error(request, 400, format!("invalid resume document: {e}")),
+            }
+        }
+
         ["api", "keywords"] => {
             if method != "POST" {
                 return method_not_allowed(request, "POST");

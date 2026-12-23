@@ -22,6 +22,7 @@
     <div class="topbar-actions">
       <button type="button" class="btn btn-primary" id="btn-new">New resume</button>
       <button type="button" class="btn btn-ghost" id="btn-import">Import</button>
+      <button type="button" class="btn btn-ghost" id="btn-guide" title="Tips for building a resume">Resume guide</button>
       <button type="button" class="btn btn-ghost" id="btn-ai-settings" title="Connect your own AI provider key">AI settings</button>
       <input type="file" id="file-import" accept=".json,.docx,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
       <button type="button" class="btn btn-ghost" id="btn-save" title="Save (Ctrl+S)">Save</button>
@@ -58,6 +59,13 @@
     <section class="preview-pane" aria-label="Preview and checks">
       <div class="preview-wrap">
         <article class="paper" id="paper" aria-label="Resume preview"></article>
+        <section class="card length-card" aria-label="Resume length">
+          <div class="card-head">
+            <h2>Resume length</h2>
+            <span class="hint" id="length-pages" aria-live="polite"></span>
+          </div>
+          <p class="hint length-tip" id="length-tip">A good place to stop for most people is 1 to 2 pages. You can write any length: there is no limit.</p>
+        </section>
         <section class="card ai-card" aria-label="AI assistant">
           <div class="card-head">
             <h2>AI assistant</h2>
@@ -93,6 +101,42 @@
       </div>
     </section>
   </main>
+
+  <dialog id="guide-dialog" class="ai-dialog guide-dialog" aria-labelledby="guide-dialog-title">
+    <div class="ai-dialog-head">
+      <h2 id="guide-dialog-title">Resume guide for beginners</h2>
+      <button type="button" class="btn btn-tiny" id="guide-close" aria-label="Close the resume guide">Close</button>
+    </div>
+    <div class="guide-body">
+      <h3>How to write a bullet</h3>
+      <p>A bullet is one line about one thing you did. In the <strong>Bullets</strong> box, write one bullet on each line. Press Enter to start a new line. Add as many lines as you need.</p>
+      <ul>
+        <li>Start with an action verb: Built, Led, Fixed, Scheduled, Wrote.</li>
+        <li>Say what you did and what you used (tools, skills or equipment).</li>
+        <li>Add the result or the number when you know it.</li>
+        <li>Keep each bullet to one or two lines. Do not write "Responsible for".</li>
+        <li>Use only facts that are true. Someone may ask you about them.</li>
+      </ul>
+      <p class="guide-label">Example bullets for one job (3 lines, one bullet per line):</p>
+      <pre class="guide-example">Scheduled 100+ employees for the largest regional office and kept schedules within DOT rules.
+Tracked weekly performance numbers and fixed problems before they grew.
+Validated payroll and job tickets and cut payment errors.</pre>
+      <p>Weak: "Responsible for scheduling." Strong: "Scheduled 100+ employees and kept shifts within DOT rules."</p>
+
+      <h3>Add more lines and more entries</h3>
+      <p>Two to five bullets is a good place to stop for one job. You can add more lines. Each line in the Bullets box becomes one bullet on the resume.</p>
+      <p>For another job, click <strong>+ Add experience</strong>. Put your newest job first. Use the arrow buttons to change the order. For older or short roles, click <strong>+ Add earlier role</strong> and add one short line for each.</p>
+      <p>Skills: use one line per group, with keywords separated by commas. Projects: add a link and one line about what it is.</p>
+
+      <h3>How long should a resume be?</h3>
+      <p>A good place to stop is <strong>1 page</strong> for your first jobs, and <strong>2 pages</strong> for most people with several years of work. Go past 2 pages only when the content earns the space.</p>
+      <p>This is only advice. ResumeHydra lets you write as many pages, entries and lines as you want. Nothing is cut off or blocked. The <strong>Resume length</strong> card shows the current page count for the PDF export.</p>
+      <p>To trim, remove old bullets that do not help for the job you want. Keep the facts that show your skill and results.</p>
+
+      <h3>Before you send it</h3>
+      <p>The Checks panel runs as you type. Fix every Warning and Error. Read the preview once out loud. ResumeHydra saves as you type; use Export to get the PDF or Word file.</p>
+    </div>
+  </dialog>
 
   <dialog id="ai-dialog" class="ai-dialog" aria-labelledby="ai-dialog-title">
     <div class="ai-dialog-head">

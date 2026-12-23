@@ -22,6 +22,11 @@ your own computer.
   it and fill everything in by hand.
 - **Honest checks**: plain findings with the text they are about. No invented
   "ATS score".
+- **Beginner guide**: the **Resume guide** button shows how to write a bullet
+  (with several example lines), how to add more bullets and more entries, and
+  how to tell when a resume is long enough. A **Resume length** card shows the
+  current PDF page count. It advises stopping at 1 to 2 pages but never limits
+  your length, entries or lines.
 - **Your data out**: export PDF, DOCX, Markdown, plain text, a self-contained
   HTML page, a lossless backup, or JSON Resume. Import JSON Resume, a backup,
   or DOCX.
