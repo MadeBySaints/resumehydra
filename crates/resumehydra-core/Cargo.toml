@@ -1,0 +1,16 @@
+[package]
+name = "resumehydra-core"
+description = "Core data model, versioning, checks and export/import for ResumeHydra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"

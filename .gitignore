@@ -1,0 +1,20 @@
+# Build output
+/target/
+**/target/
+dist/
+/src-tauri/gen/
+
+# Local personal data (never commit)
+/local/
+*.docx
+/build_resume.py
+
+# Freebuff project files
+/.freebuff/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

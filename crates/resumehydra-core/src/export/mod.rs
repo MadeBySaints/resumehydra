@@ -1,0 +1,102 @@
+//! Export a resume to other formats.
+
+use std::fmt;
+
+use crate::model::ResumeDocument;
+
+pub mod docx;
+pub mod html;
+pub mod jsonresume;
+pub mod markdown;
+pub mod pdf;
+pub mod text;
+
+/// Export formats offered by the CLI, the local server and the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    Pdf,
+    Docx,
+    Markdown,
+    Txt,
+    Html,
+    /// Native backup file (`.resumehydra.json`), lossless.
+    ResumeHydraJson,
+    JsonResume,
+}
+
+impl Format {
+    pub const ALL: &'static [Format] = &[
+        Format::Pdf,
+        Format::Docx,
+        Format::Markdown,
+        Format::Txt,
+        Format::Html,
+        Format::ResumeHydraJson,
+        Format::JsonResume,
+    ];
+
+    /// Parse a format name from the CLI or a query string.
+    pub fn parse(value: &str) -> Option<Format> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pdf" => Some(Format::Pdf),
+            "docx" | "doc" | "word" => Some(Format::Docx),
+            "md" | "markdown" => Some(Format::Markdown),
+            "txt" | "text" | "plain" => Some(Format::Txt),
+            "html" | "htm" => Some(Format::Html),
+            "json" | "resumehydra" | "backup" => Some(Format::ResumeHydraJson),
+            "jsonresume" | "json-resume" => Some(Format::JsonResume),
+            _ => None,
+        }
+    }
+
+    /// File extension without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Pdf => "pdf",
+            Format::Docx => "docx",
+            Format::Markdown => "md",
+            Format::Txt => "txt",
+            Format::Html => "html",
+            Format::ResumeHydraJson => "resumehydra.json",
+            Format::JsonResume => "jsonresume.json",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Format::Pdf => "application/pdf",
+            Format::Docx => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            Format::Markdown => "text/markdown; charset=utf-8",
+            Format::Txt => "text/plain; charset=utf-8",
+            Format::Html => "text/html; charset=utf-8",
+            Format::ResumeHydraJson | Format::JsonResume => "application/json; charset=utf-8",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportError(pub String);
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+/// Export a document in the chosen format.
+pub fn export(doc: &ResumeDocument, format: Format) -> Result<Vec<u8>, ExportError> {
+    match format {
+        Format::Pdf => pdf::render(doc),
+        Format::Docx => docx::render(doc),
+        Format::Markdown => Ok(markdown::render(doc).into_bytes()),
+        Format::Txt => Ok(text::render(doc).into_bytes()),
+        Format::Html => Ok(html::render(doc).into_bytes()),
+        Format::ResumeHydraJson => Ok(crate::version::to_json_pretty(doc).into_bytes()),
+        Format::JsonResume => serde_json::to_vec_pretty(&jsonresume::to_jsonresume(doc))
+            .map_err(|e| ExportError(e.to_string())),
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "resumehydra-desktop"
+description = "ResumeHydra desktop app: a free, local-first resume builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "resumehydra-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+resumehydra = { path = "../crates/resumehydra-cli" }
+tauri = { version = "2", features = [] }

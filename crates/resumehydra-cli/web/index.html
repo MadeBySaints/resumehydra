@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="ResumeHydra is a local-first resume builder. Your resumes stay on this computer.">
+  <title>ResumeHydra</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#editor-pane">Skip to editor</a>
+
+  <header class="topbar">
+    <div class="brand" aria-label="ResumeHydra">
+      <span class="brand-mark" aria-hidden="true">&#9670;</span>
+      <span class="brand-name">Resume<span class="brand-gold">Hydra</span></span>
+      <span class="brand-version" id="app-version"></span>
+    </div>
+    <p class="save-status" id="save-status" role="status" aria-live="polite"></p>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-primary" id="btn-new">New resume</button>
+      <button type="button" class="btn btn-ghost" id="btn-import">Import</button>
+      <button type="button" class="btn btn-ghost" id="btn-ai-settings" title="Connect your own AI provider key">AI settings</button>
+      <input type="file" id="file-import" accept=".json,.docx,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+      <button type="button" class="btn btn-ghost" id="btn-save" title="Save (Ctrl+S)">Save</button>
+      <div class="menu-wrap" id="export-wrap">
+        <button type="button" class="btn btn-ghost" id="btn-export" aria-expanded="false" aria-controls="export-menu">Export <span class="caret" aria-hidden="true">&#9662;</span></button>
+        <div class="menu" id="export-menu" role="group" aria-label="Export format" hidden>
+          <button type="button" data-format="pdf">PDF <span class="menu-ext">.pdf</span></button>
+          <button type="button" data-format="docx">Word <span class="menu-ext">.docx</span></button>
+          <button type="button" data-format="md">Markdown <span class="menu-ext">.md</span></button>
+          <button type="button" data-format="txt">Plain text <span class="menu-ext">.txt</span></button>
+          <button type="button" data-format="html">Web page <span class="menu-ext">.html</span></button>
+          <button type="button" data-format="json">Backup <span class="menu-ext">.resumehydra.json</span></button>
+          <button type="button" data-format="jsonresume">JSON Resume <span class="menu-ext">.json</span></button>
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-danger" id="btn-delete" title="Delete this resume">Delete</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar" aria-label="Your resumes">
+      <div class="sidebar-head">
+        <h2>Your resumes</h2>
+        <span class="count" id="resume-count"></span>
+      </div>
+      <div id="resume-list" class="resume-list"></div>
+      <p class="sidebar-note">Stored in a folder on this computer. Nothing is uploaded unless you ask the AI assistant.</p>
+    </aside>
+
+    <section class="editor-pane" id="editor-pane" tabindex="-1" aria-label="Resume editor">
+      <div id="editor"></div>
+    </section>
+
+    <section class="preview-pane" aria-label="Preview and checks">
+      <div class="preview-wrap">
+        <article class="paper" id="paper" aria-label="Resume preview"></article>
+        <section class="card ai-card" aria-label="AI assistant">
+          <div class="card-head">
+            <h2>AI assistant</h2>
+            <span class="hint" id="ai-status" aria-live="polite"></span>
+          </div>
+          <p class="hint ai-note">Optional. Bring your own API key from Anthropic (Claude), OpenAI (Codex) or Google Gemini and let an agent suggest edits. You can ignore this and fill in the resume by hand.</p>
+          <label class="ai-label" for="ai-instruction">What should the AI do?</label>
+          <textarea id="ai-instruction" class="input" rows="3" placeholder="For example: Rewrite my summary for a full-stack web role, using only facts already in my resume."></textarea>
+          <div class="ai-chips" id="ai-chips" role="group" aria-label="Example requests">
+            <button type="button" class="btn btn-tiny" data-prompt="Rewrite my summary in two clear, plain sentences. Use only facts already in my resume and add no new numbers.">Improve summary</button>
+            <button type="button" class="btn btn-tiny" data-prompt="Make my experience bullets stronger with clear action verbs. Keep every fact exact and add no new numbers.">Strengthen bullets</button>
+            <button type="button" class="btn btn-tiny" data-prompt="Fix grammar, spelling and awkward wording. Do not change any facts.">Fix wording</button>
+            <button type="button" class="btn btn-tiny" data-prompt="Find weak or vague bullets and rewrite them. Do not invent facts or numbers.">Find weak spots</button>
+          </div>
+          <label class="check ai-check" for="ai-hide-contact">
+            <input type="checkbox" id="ai-hide-contact" class="checkbox" checked>
+            <span>Hide my email, phone, location, website and profiles from the AI</span>
+          </label>
+          <div class="ai-actions">
+            <button type="button" class="btn btn-primary" id="ai-ask">Ask AI</button>
+            <span class="hint">Nothing is applied until you click Apply.</span>
+          </div>
+          <div id="ai-result" class="ai-result" aria-live="polite" hidden></div>
+        </section>
+        <section class="card checks" aria-label="Checks">
+          <div class="card-head">
+            <h2>Checks</h2>
+            <span class="hint" id="checks-status" aria-live="polite"></span>
+          </div>
+          <p class="hint checks-note">Plain findings, no score. Findings never block saving or export.</p>
+          <div id="findings"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="ai-dialog" class="ai-dialog" aria-labelledby="ai-dialog-title">
+    <div class="ai-dialog-head">
+      <h2 id="ai-dialog-title">AI settings</h2>
+      <button type="button" class="btn btn-tiny" id="ai-dialog-close" aria-label="Close AI settings">Close</button>
+    </div>
+    <p class="hint">Bring your own key. It is saved only on this computer, in the ResumeHydra data folder, and is never shown again in this app.</p>
+    <div class="field">
+      <label for="ai-provider">Provider</label>
+      <select id="ai-provider" class="input"></select>
+    </div>
+    <div class="field">
+      <label for="ai-model">Model</label>
+      <input id="ai-model" class="input" type="text" autocomplete="off" spellcheck="false">
+      <p class="hint" id="ai-model-hint"></p>
+    </div>
+    <div class="field">
+      <label for="ai-key">API key</label>
+      <input id="ai-key" class="input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+      <p class="hint" id="ai-key-hint"></p>
+      <p class="hint" id="ai-key-state"></p>
+    </div>
+    <div class="ai-dialog-actions">
+      <button type="button" class="btn btn-primary" id="ai-save">Save settings</button>
+      <button type="button" class="btn btn-ghost btn-danger" id="ai-remove">Remove saved key</button>
+    </div>
+    <p class="hint ai-dialog-msg" id="ai-dialog-msg" role="status" aria-live="polite"></p>
+    <p class="hint">Your resume and instruction are sent only to the provider you pick, only when you click Ask AI. The key is stored in plain text in <code>ai.json</code> in your data folder, so keep that computer account secure.</p>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+</body>
+</html>
