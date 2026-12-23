@@ -9,16 +9,20 @@ use serde::Serialize;
 use tiny_http::{Header, Request, Response, Server};
 
 use resumehydra_core::checks;
+use resumehydra_core::cover;
+use resumehydra_core::export::cover_letter::{self as cover_export, CoverFormat};
 use resumehydra_core::export::{self, Format};
 use resumehydra_core::import;
 use resumehydra_core::model::{ResumeDocument, FORMAT_VERSION};
 use resumehydra_core::version;
 
 use crate::ai;
+use crate::cover_store;
 use crate::store::{validate_id, Store};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
+const COVER_JS: &str = include_str!("../web/cover.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 
 const MAX_JSON_BODY: usize = 2 * 1024 * 1024;
@@ -190,6 +194,27 @@ fn read_body(request: &mut Request, limit: usize) -> Result<Vec<u8>, (u16, Strin
     Ok(body)
 }
 
+/// Parse a cover letter JSON body. Returns a status and message on failure.
+fn read_cover_letter(
+    request: &mut Request,
+    content_type: Option<&str>,
+) -> Result<cover::CoverLetter, (u16, String)> {
+    if !is_json_type(content_type) {
+        return Err((415, "expected Content-Type: application/json".into()));
+    }
+    let body = read_body(request, MAX_JSON_BODY)?;
+    if body.is_empty() {
+        return Err((400, "expected a cover letter document".into()));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| (400, format!("invalid JSON body: {e}")))?;
+    if !value.is_object() {
+        return Err((400, "expected a JSON cover letter object".into()));
+    }
+    serde_json::from_value::<cover::CoverLetter>(value)
+        .map_err(|e| (400, format!("invalid cover letter: {e}")))
+}
+
 /// "application/json" or "application/json; charset=utf-8".
 fn is_json_type(value: Option<&str>) -> bool {
     value
@@ -295,6 +320,18 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
             200,
             "text/css; charset=utf-8",
             STYLE_CSS.as_bytes().to_vec(),
+            None,
+        );
+    }
+    if path == "/cover.js" {
+        if method != "GET" && method != "HEAD" {
+            return method_not_allowed(request, "GET");
+        }
+        return respond(
+            request,
+            200,
+            "text/javascript; charset=utf-8",
+            COVER_JS.as_bytes().to_vec(),
             None,
         );
     }
@@ -671,6 +708,194 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
                 ),
                 Err(ai::AssistError::Invalid(message)) => respond_error(request, 400, message),
                 Err(ai::AssistError::Provider(message)) => respond_error(request, 502, message),
+            }
+        }
+
+        ["api", "cover-letter", "templates"] => {
+            if method != "GET" {
+                return method_not_allowed(request, "GET");
+            }
+            respond_json(request, 200, &cover::templates())
+        }
+
+        ["api", "cover-letter"] => match method.as_str() {
+            "GET" => match cover_store::load(store.root()) {
+                Ok(Some(doc)) => respond_json(request, 200, &doc),
+                Ok(None) => {
+                    let mut doc = cover::new_cover_letter();
+                    cover::normalize(&mut doc);
+                    respond_json(request, 200, &doc)
+                }
+                Err(e) => respond_error(request, 500, e),
+            },
+            "PUT" => {
+                let doc = match read_cover_letter(&mut request, content_type) {
+                    Ok(doc) => doc,
+                    Err((status, message)) => return respond_error(request, status, message),
+                };
+                match cover_store::save(store.root(), doc) {
+                    Ok(saved) => respond_json(request, 200, &saved),
+                    Err(e) => respond_error(request, 500, e),
+                }
+            }
+            _ => method_not_allowed(request, "GET, PUT"),
+        },
+
+        ["api", "cover-letter", "build"] => {
+            if method != "POST" {
+                return method_not_allowed(request, "POST");
+            }
+            let doc = match read_cover_letter(&mut request, content_type) {
+                Ok(doc) => doc,
+                Err((status, message)) => return respond_error(request, status, message),
+            };
+            respond_json(
+                request,
+                200,
+                &serde_json::json!({ "body": cover::build_letter(&doc) }),
+            )
+        }
+
+        ["api", "cover-letter", "prefill"] => {
+            if method != "POST" {
+                return method_not_allowed(request, "POST");
+            }
+            if !is_json_type(content_type) {
+                return respond_error(request, 415, "expected Content-Type: application/json");
+            }
+            let body = match read_body(&mut request, MAX_JSON_BODY) {
+                Ok(body) => body,
+                Err((status, message)) => return respond_error(request, status, message),
+            };
+            let value: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(e) => return respond_error(request, 400, format!("invalid JSON body: {e}")),
+            };
+            let Some(object) = value.as_object() else {
+                return respond_error(request, 400, "expected a JSON object");
+            };
+            let Some(letter_value) = object.get("cover_letter") else {
+                return respond_error(request, 400, "missing \"cover_letter\"");
+            };
+            let mut letter: cover::CoverLetter = match serde_json::from_value(letter_value.clone()) {
+                Ok(letter) => letter,
+                Err(e) => {
+                    return respond_error(request, 400, format!("invalid cover letter: {e}"))
+                }
+            };
+            let resume_id = match object.get("resume_id") {
+                Some(serde_json::Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
+                _ => return respond_error(request, 400, "missing \"resume_id\""),
+            };
+            if let Err(e) = validate_id(&resume_id) {
+                return respond_error(request, 400, e);
+            }
+            if !store.exists(&resume_id) {
+                return respond_error(request, 404, format!("resume not found: {resume_id}"));
+            }
+            let resume = match store.load(&resume_id) {
+                Ok(doc) => doc,
+                Err(e) => return respond_error(request, 500, e),
+            };
+            cover::apply_resume(&mut letter, &resume);
+            respond_json(request, 200, &letter)
+        }
+
+        ["api", "cover-letter", "assist"] => {
+            if method != "POST" {
+                return method_not_allowed(request, "POST");
+            }
+            if !is_json_type(content_type) {
+                return respond_error(request, 415, "expected Content-Type: application/json");
+            }
+            let body = match read_body(&mut request, MAX_JSON_BODY) {
+                Ok(body) => body,
+                Err((status, message)) => return respond_error(request, status, message),
+            };
+            let value: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(e) => return respond_error(request, 400, format!("invalid JSON body: {e}")),
+            };
+            let Some(object) = value.as_object() else {
+                return respond_error(request, 400, "expected a JSON object");
+            };
+            let Some(letter_value) = object.get("cover_letter") else {
+                return respond_error(request, 400, "missing \"cover_letter\"");
+            };
+            let letter: cover::CoverLetter = match serde_json::from_value(letter_value.clone()) {
+                Ok(letter) => letter,
+                Err(e) => {
+                    return respond_error(request, 400, format!("invalid cover letter: {e}"))
+                }
+            };
+            let resume_id = match object.get("resume_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(text)) if text.trim().is_empty() => None,
+                Some(serde_json::Value::String(text)) => Some(text.trim().to_string()),
+                Some(_) => return respond_error(request, 400, "\"resume_id\" must be a string"),
+            };
+            let hide_contact = match object.get("hide_contact") {
+                None | Some(serde_json::Value::Null) => true,
+                Some(serde_json::Value::Bool(flag)) => *flag,
+                Some(_) => return respond_error(request, 400, "\"hide_contact\" must be true or false"),
+            };
+            let resume = match resume_id {
+                Some(id) => {
+                    if let Err(e) = validate_id(&id) {
+                        return respond_error(request, 400, e);
+                    }
+                    if !store.exists(&id) {
+                        return respond_error(request, 404, format!("resume not found: {id}"));
+                    }
+                    match store.load(&id) {
+                        Ok(doc) => Some(doc),
+                        Err(e) => return respond_error(request, 500, e),
+                    }
+                }
+                None => None,
+            };
+            match ai::rewrite_cover_letter(store.root(), &letter, resume.as_ref(), hide_contact) {
+                Ok(result) => respond_json(request, 200, &result),
+                Err(ai::AssistError::NotConfigured) => respond_error(
+                    request,
+                    400,
+                    ai::AssistError::NotConfigured.to_string(),
+                ),
+                Err(ai::AssistError::Invalid(message)) => respond_error(request, 400, message),
+                Err(ai::AssistError::Provider(message)) => respond_error(request, 502, message),
+            }
+        }
+
+        ["api", "cover-letter", "export"] => {
+            if method != "POST" {
+                return method_not_allowed(request, "POST");
+            }
+            let name = query_param(query, "format").unwrap_or_default();
+            let Some(format) = CoverFormat::parse(&name) else {
+                return respond_error(
+                    request,
+                    400,
+                    format!("unknown format {name:?}; use pdf, docx, md, txt or html"),
+                );
+            };
+            let doc = match read_cover_letter(&mut request, content_type) {
+                Ok(doc) => doc,
+                Err((status, message)) => return respond_error(request, status, message),
+            };
+            match cover_export::export(&doc, format) {
+                Ok(bytes) => {
+                    let stem = cover::export_file_stem(&doc).replace('"', "");
+                    let filename = format!("{}.{}", stem, format.extension());
+                    let disposition = format!("attachment; filename=\"{filename}\"");
+                    respond(
+                        request,
+                        200,
+                        format.mime(),
+                        bytes,
+                        Some(("Content-Disposition", disposition.as_str())),
+                    )
+                }
+                Err(e) => respond_error(request, 500, format!("export failed: {e}")),
             }
         }
 

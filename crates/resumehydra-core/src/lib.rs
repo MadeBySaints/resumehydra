@@ -4,6 +4,7 @@
 //! Everything here is local: no network calls, no telemetry.
 
 pub mod checks;
+pub mod cover;
 pub mod export;
 pub mod guard;
 pub mod import;

@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::model::ResumeDocument;
 
+pub mod cover_letter;
 pub mod docx;
 pub mod html;
 pub mod jsonresume;

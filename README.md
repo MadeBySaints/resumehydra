@@ -18,8 +18,13 @@ your own computer.
   outbound requests except the AI request you start yourself.
 - **Optional AI help (bring your own key)**: connect Anthropic (Claude), OpenAI
   (Codex / GPT) or Google Gemini with your own API key. The agent suggests
-  edits; you review the changes and click Apply or Discard. You can also skip
-  it and fill everything in by hand.
+  resume edits; you review the changes and click Apply or Discard. It can also
+  rewrite your cover letter from the chosen template, your answers and your
+  resume. You can skip it and fill everything in by hand.
+- **Cover letter builder**: pick a template (Classic professional, Warm and
+  personal, or Short and direct), fill in the blanks, and edit the live
+  preview. Use your current resume to fill contact details and experience.
+  Export the letter as PDF, DOCX, Markdown, plain text or a web page.
 - **Honest checks**: plain findings with the text they are about. No invented
   "ATS score".
 - **Beginner guide**: the **Resume guide** button shows how to write a bullet
@@ -28,8 +33,10 @@ your own computer.
   current PDF page count. It advises stopping at 1 to 2 pages but never limits
   your length, entries or lines.
 - **Your data out**: export PDF, DOCX, Markdown, plain text, a self-contained
-  HTML page, a lossless backup, or JSON Resume. Import JSON Resume, a backup,
-  DOCX, or a text-based PDF. PDF import is a best-effort draft; review it.
+  HTML page, a lossless backup, or JSON Resume. Each export opens a save
+  location dialog and confirms when the file is written. Import JSON Resume, a
+  backup, DOCX, or a text-based PDF. PDF import is a best-effort draft; review
+  it.
 
 ## Install
 
@@ -66,6 +73,7 @@ Set the environment variable `RESUMESHYDRA_DATA_DIR` or pass
 <data folder>/
   resumes/<id>.json                 one file per resume
   history/<id>/<timestamp>.json     up to 30 copies, made before each overwrite
+  cover_letter.json                 the saved cover letter draft
   ai.json                           optional AI provider, model and key
 ```
 
@@ -90,6 +98,11 @@ and click **Ask AI**. The app sends your resume text, your instruction and,
 when "hide my contact details" is ticked, `[hidden]` in place of your email,
 phone, location, website and profiles. It sends that request only to the
 provider you chose, with the key you saved.
+
+In the **Cover letter** builder, fill in the blanks and click **Rewrite with
+AI**. The app sends the chosen template, your answers, your current draft and
+your resume (with hidden contact details when the box is ticked). The rewritten
+letter replaces the draft text; click **Undo rewrite** to go back.
 
 The reply appears with the list of changes and Apply and Discard buttons.
 Nothing changes in your resume until you click Apply. If the proposal adds or
@@ -175,6 +188,7 @@ The app icons are in `src-tauri/icons/`.
 ```bash
 cargo test --workspace --locked
 node --check crates/resumehydra-cli/web/app.js
+node --check crates/resumehydra-cli/web/cover.js
 ```
 
 All people in the tests and sample data are invented.

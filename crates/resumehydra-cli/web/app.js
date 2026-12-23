@@ -1321,23 +1321,145 @@
     els.btnExport.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
   }
 
-  async function exportResume(format) {
-    closeMenu();
-    if (!state.doc || !format) return;
-    const ok = await ensureSaved();
-    if (!ok) {
-      showToast('Save failed, so export was stopped. Fix the save error first.', 'error');
+  const EXPORT_FORMATS = {
+    pdf: { ext: 'pdf', mime: 'application/pdf', description: 'PDF document' },
+    docx: {
+      ext: 'docx',
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      description: 'Word document',
+    },
+    md: { ext: 'md', mime: 'text/markdown', description: 'Markdown file' },
+    txt: { ext: 'txt', mime: 'text/plain', description: 'Plain text file' },
+    html: { ext: 'html', mime: 'text/html', description: 'Web page' },
+    json: { ext: 'json', mime: 'application/json', description: 'ResumeHydra backup', suffix: 'resumehydra.json' },
+    jsonresume: { ext: 'json', mime: 'application/json', description: 'JSON Resume file', suffix: 'jsonresume.json' },
+  };
+  let exportBusy = false;
+
+  function sanitizeFilename(name) {
+    const cleaned = String(name == null ? '' : name)
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, '')
+      .replace(/[. ]+$/, '');
+    return cleaned;
+  }
+
+  function exportFilenameFromResponse(response, format) {
+    const header = response.headers.get('Content-Disposition') || '';
+    let name = '';
+    let match = /filename\*\s*=\s*(?:UTF-8'')?("?)([^";]+)\1/i.exec(header);
+    if (match) {
+      try { name = decodeURIComponent(match[2].trim()); } catch (err) { name = match[2].trim(); }
+    }
+    if (!name) {
+      match = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
+      if (match) name = (match[1] || match[2] || '').trim();
+    }
+    name = sanitizeFilename(name);
+    if (name) return name;
+    const basics = (state.doc && state.doc.basics) || {};
+    const base = sanitizeFilename(nonEmpty(basics.name) || nonEmpty(state.doc && state.doc.title) || 'resume') || 'resume';
+    const info = EXPORT_FORMATS[format] || {};
+    const suffix = info.suffix || info.ext || 'dat';
+    return base + '.' + suffix;
+  }
+
+  function exportSaveTypes(mime, ext, description) {
+    const baseMime = String(mime || '').split(';')[0].trim();
+    if (!baseMime) return undefined;
+    const accept = {};
+    accept[baseMime] = ['.' + (ext || 'dat')];
+    return [{ description: description || 'Export file', accept: accept }];
+  }
+
+  async function saveExportBlob(blob, filename, mime, description, format) {
+    const info = EXPORT_FORMATS[format] || {};
+    const ext = info.ext || 'dat';
+    if (typeof window.showSaveFilePicker === 'function') {
+      let handle;
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: exportSaveTypes(mime, ext, description),
+          excludeAcceptAllOption: false,
+        });
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          showToast('Export cancelled.', 'info');
+          return;
+        }
+        throw err;
+      }
+      let writable = null;
+      try {
+        writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } catch (err) {
+        if (writable && typeof writable.abort === 'function') {
+          try { await writable.abort(); } catch (abortErr) { /* keep the write error */ }
+        }
+        throw new Error('Could not write the file: ' + (err && err.message ? err.message : 'unknown error'));
+      }
+      showToast('Saved "' + (handle.name || filename) + '".', 'info');
       return;
     }
-    const id = state.doc.id;
+    const url = URL.createObjectURL(blob);
     const link = el('a', {
-      href: '/api/resumes/' + encodeURIComponent(id) + '/export?format=' + encodeURIComponent(format),
+      href: url,
+      download: filename,
       hidden: true,
       'aria-hidden': 'true',
     });
     document.body.appendChild(link);
     link.click();
     link.remove();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    showToast('Exported ' + filename + ' to your Downloads folder.', 'info');
+  }
+
+  async function exportResume(format) {
+    closeMenu();
+    if (!state.doc || !format || exportBusy) return;
+    exportBusy = true;
+    try {
+      const ok = await ensureSaved();
+      if (!ok) {
+        showToast('Save failed, so export was stopped. Fix the save error first.', 'error');
+        return;
+      }
+      const doc = state.doc;
+      if (!doc) return;
+      const url = '/api/resumes/' + encodeURIComponent(doc.id) + '/export?format=' + encodeURIComponent(format);
+      let response;
+      try {
+        response = await fetch(url, { headers: { Accept: '*/*' } });
+      } catch (err) {
+        showToast('Could not export: ' + (err && err.message ? err.message : 'network error'), 'error');
+        return;
+      }
+      if (!response.ok) {
+        let message = 'Export failed (' + response.status + ')';
+        try { message = await errorMessage(response); } catch (err) { /* keep default */ }
+        showToast('Could not export: ' + message, 'error');
+        return;
+      }
+      const bytes = await response.arrayBuffer();
+      const responseType = response.headers.get('Content-Type') || '';
+      const info = EXPORT_FORMATS[format] || {};
+      const mime = responseType.split(';')[0].trim() || info.mime || 'application/octet-stream';
+      const filename = exportFilenameFromResponse(response, format);
+      const blob = new Blob([bytes], { type: responseType || mime });
+      try {
+        await saveExportBlob(blob, filename, mime, info.description, format);
+      } catch (err) {
+        showToast('Could not save the export: ' + (err && err.message ? err.message : 'unknown error'), 'error');
+      }
+    } finally {
+      exportBusy = false;
+    }
   }
 
   /* ---------------- AI assistant ---------------- */

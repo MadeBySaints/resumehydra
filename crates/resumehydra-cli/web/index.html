@@ -8,6 +8,7 @@
   <title>ResumeHydra</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
+  <script src="/cover.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#editor-pane">Skip to editor</a>
@@ -23,6 +24,7 @@
       <button type="button" class="btn btn-primary" id="btn-new">New resume</button>
       <button type="button" class="btn btn-ghost" id="btn-import">Import</button>
       <button type="button" class="btn btn-ghost" id="btn-guide" title="Tips for building a resume">Resume guide</button>
+      <button type="button" class="btn btn-ghost" id="btn-cover-letter" title="Build a cover letter from a template">Cover letter</button>
       <button type="button" class="btn btn-ghost" id="btn-ai-settings" title="Connect your own AI provider key">AI settings</button>
       <input type="file" id="file-import" accept=".json,.docx,.pdf,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" hidden>
       <button type="button" class="btn btn-ghost" id="btn-save" title="Save (Ctrl+S)">Save</button>
@@ -135,6 +137,74 @@ Validated payroll and job tickets and cut payment errors.</pre>
 
       <h3>Before you send it</h3>
       <p>The Checks panel runs as you type. Fix every Warning and Error. Read the preview once out loud. ResumeHydra saves as you type; use Export to get the PDF or Word file.</p>
+    </div>
+  </dialog>
+
+  <dialog id="cover-dialog" class="cover-dialog" aria-labelledby="cover-dialog-title">
+    <div class="cover-head">
+      <div>
+        <h2 id="cover-dialog-title">Cover letter builder</h2>
+        <p class="hint">Pick a template, fill in the blanks, and edit the letter. Your draft is saved on this computer.</p>
+      </div>
+      <button type="button" class="btn btn-tiny" id="cover-close" aria-label="Close cover letter builder">Close</button>
+    </div>
+
+    <div class="cover-toolbar">
+      <div class="cover-templates" id="cover-templates" role="group" aria-label="Cover letter template"></div>
+      <div class="cover-toolbar-actions">
+        <button type="button" class="btn btn-tiny" id="cover-build">Build from template</button>
+        <button type="button" class="btn btn-tiny" id="cover-use-resume">Use current resume</button>
+        <span class="hint cover-status" id="cover-draft-status" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+
+    <div class="cover-layout">
+      <section class="cover-editor-col" aria-label="Cover letter details">
+        <div id="cover-fields"></div>
+        <div class="field cover-body-field">
+          <div class="cover-body-head">
+            <label for="cover-body">Letter text</label>
+            <span class="hint">Edit freely. If you change a blank after editing the text, click Build from template to refresh the letter.</span>
+          </div>
+          <textarea id="cover-body" class="input cover-body-input" rows="14" placeholder="Your letter appears here."></textarea>
+        </div>
+
+        <div class="cover-ai-row">
+          <div class="cover-ai-head">
+            <span class="cover-section-label">Rewrite with AI</span>
+            <span class="hint" id="cover-ai-status" aria-live="polite"></span>
+          </div>
+          <label class="check ai-check cover-ai-check" for="cover-hide-contact">
+            <input type="checkbox" id="cover-hide-contact" class="checkbox" checked>
+            <span>Hide my email, phone, location, website and profiles from the AI</span>
+          </label>
+          <div class="cover-ai-actions">
+            <button type="button" class="btn btn-primary" id="cover-ai">Rewrite with AI</button>
+            <span class="hint">Uses your own API key from AI settings. Review the result before you send it.</span>
+          </div>
+          <div id="cover-ai-result" class="ai-result" aria-live="polite" hidden></div>
+        </div>
+      </section>
+
+      <section class="cover-preview-col" aria-label="Cover letter preview">
+        <div class="cover-preview-head">
+          <span class="cover-section-label">Preview</span>
+          <span class="hint">This is how the saved file looks.</span>
+        </div>
+        <article class="paper cover-paper" id="cover-preview" aria-label="Cover letter preview"></article>
+        <div class="cover-save-row">
+          <label for="cover-format">File type</label>
+          <select id="cover-format" class="input cover-format">
+            <option value="pdf">PDF (.pdf)</option>
+            <option value="docx">Word (.docx)</option>
+            <option value="md">Markdown (.md)</option>
+            <option value="txt">Plain text (.txt)</option>
+            <option value="html">Web page (.html)</option>
+          </select>
+          <button type="button" class="btn btn-primary" id="cover-save-file">Save file&#8230;</button>
+        </div>
+        <p class="hint cover-status" id="cover-save-status" role="status" aria-live="polite"></p>
+      </section>
     </div>
   </dialog>
 
