@@ -43,7 +43,7 @@ pub const PROVIDERS: &[ProviderInfo] = &[
     ProviderInfo {
         id: "gemini",
         label: "Google Gemini",
-        default_model: "gemini-3.8-flash",
+        default_model: "gemini-3.5-flash-lite",
         key_hint: "Paste your Google Gemini API key from Google AI Studio (it usually starts with AIza).",
     },
 ];
