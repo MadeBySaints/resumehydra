@@ -1,10 +1,13 @@
-//! PDF export: a small PDF writer with no external dependencies.
+//! PDF export.
 //!
-//! The output is a single-column, US Letter PDF with a real text layer
-//! (standard Helvetica fonts, WinAnsi encoding, no images or hidden text),
+//! The output is a single-column, US Letter PDF with a real text layer. Text
+//! is set in bundled Noto Sans fonts (regular, bold, italic and CJK fallbacks)
+//! embedded as subsets with a ToUnicode map, so names and text in any language
+//! stay readable and copyable. There are no images or hidden text. Lines are
 //! wrapped by measured character widths and split across pages as needed.
 
 use super::docx::{contact_line, date_range, earlier_line, education_line, join_comma, job_heading};
+use super::pdf_text::{write_pdf, PdfInfo, Style, TextEngine};
 use super::ExportError;
 use crate::model::ResumeDocument;
 
@@ -25,80 +28,6 @@ const BODY_SIZE: f32 = 10.0;
 /// Render a resume document as PDF bytes.
 pub fn render(doc: &ResumeDocument) -> Result<Vec<u8>, ExportError> {
     let layout = compose(doc);
-    let page_count = layout.pages.len();
-    let page_ids: Vec<usize> = (0..page_count).map(|index| 7 + index * 2).collect();
-    let kids = page_ids
-        .iter()
-        .map(|id| format!("{id} 0 R"))
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(6 + page_count * 2);
-    // 1: catalog
-    objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-    // 2: page tree
-    objects.push(format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes());
-    // 3, 4, 5: fonts
-    for base_font in ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique"] {
-        objects.push(
-            format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /Encoding /WinAnsiEncoding >>"
-            )
-            .into_bytes(),
-        );
-    }
-    // 6: document information
-    objects.push(info_object(doc).into_bytes());
-    // Pages and their content streams.
-    for (index, ops) in layout.pages.iter().enumerate() {
-        let content_id = 7 + index * 2 + 1;
-        objects.push(
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W} {PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {content_id} 0 R >>"
-            )
-            .into_bytes(),
-        );
-        let content: &[u8] = if ops.is_empty() { b"\n" } else { ops.as_bytes() };
-        let mut stream = Vec::with_capacity(content.len() + 40);
-        stream.extend_from_slice(format!("<< /Length {} >>\nstream\n", content.len()).as_bytes());
-        stream.extend_from_slice(content);
-        stream.extend_from_slice(b"\nendstream");
-        objects.push(stream);
-    }
-
-    let mut out: Vec<u8> = Vec::new();
-    // ASCII-only output: offsets in the text form match byte offsets.
-    out.extend_from_slice(b"%PDF-1.4\n%ResumeHydra\n");
-    let mut offsets: Vec<usize> = vec![0; objects.len()];
-    for (index, object) in objects.iter().enumerate() {
-        offsets[index] = out.len();
-        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
-        out.extend_from_slice(object);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref_at = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
-    out.extend_from_slice(b"0000000000 65535 f \n");
-    for offset in &offsets {
-        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
-    Ok(out)
-}
-
-/// Number of pages this resume takes in the exported PDF. The app shows it in
-/// the length guide. It never limits or trims the resume.
-pub fn page_count(doc: &ResumeDocument) -> usize {
-    compose(doc).pages.len()
-}
-
-fn info_object(doc: &ResumeDocument) -> String {
     let name = doc.basics.name.trim();
     let title = if !doc.title.trim().is_empty() {
         doc.title.trim()
@@ -107,15 +36,21 @@ fn info_object(doc: &ResumeDocument) -> String {
     } else {
         "Resume"
     };
-    let author = if name.is_empty() {
-        String::new()
-    } else {
-        format!(" /Author ({})", encode_pdf_string(name))
+    let info = PdfInfo {
+        title: title.to_string(),
+        author: if name.is_empty() {
+            String::new()
+        } else {
+            name.to_string()
+        },
     };
-    format!(
-        "<< /Title ({}){author} /Creator (ResumeHydra) /Producer (ResumeHydra) >>",
-        encode_pdf_string(title)
-    )
+    write_pdf(&layout.pages, &layout.fonts, PAGE_W, PAGE_H, &info)
+}
+
+/// Number of pages this resume takes in the exported PDF. The app shows it in
+/// the length guide. It never limits or trims the resume.
+pub fn page_count(doc: &ResumeDocument) -> usize {
+    compose(doc).pages.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -130,24 +65,18 @@ enum Font {
 }
 
 impl Font {
-    fn resource(self) -> &'static str {
+    fn style(self) -> Style {
         match self {
-            Font::Regular => "F1",
-            Font::Bold => "F2",
-            Font::Oblique => "F3",
-        }
-    }
-
-    fn widths(self) -> &'static [u16; 95] {
-        match self {
-            Font::Bold => &HELVETICA_BOLD_WIDTHS,
-            _ => &HELVETICA_WIDTHS,
+            Font::Regular => Style::Regular,
+            Font::Bold => Style::Bold,
+            Font::Oblique => Style::Oblique,
         }
     }
 }
 
 struct Layout {
     pages: Vec<String>,
+    fonts: TextEngine,
     y: f32,
 }
 
@@ -155,6 +84,7 @@ impl Layout {
     fn new() -> Self {
         Self {
             pages: vec![String::new()],
+            fonts: TextEngine::new(),
             y: PAGE_H - MARGIN,
         }
     }
@@ -188,18 +118,18 @@ impl Layout {
         color: Option<[f32; 3]>,
     ) {
         let baseline = top - size * 0.85;
-        let encoded = encode_pdf_string(text);
+        let runs = self.fonts.encode(text, font.style());
         let page = self.pages.last_mut().unwrap();
         if let Some([r, g, b]) = color {
             page.push_str(&format!("{r:.3} {g:.3} {b:.3} rg\n"));
         }
+        let mut ops = String::new();
+        for (index, hex) in &runs {
+            ops.push_str(&format!("/F{} {} Tf <{}> Tj ", index + 1, number(size), hex));
+        }
         page.push_str(&format!(
-            "BT /{} {} Tf 1 0 0 1 {:.2} {:.2} Tm ({}) Tj ET\n",
-            font.resource(),
-            number(size),
-            x,
-            baseline,
-            encoded
+            "BT 1 0 0 1 {:.2} {:.2} Tm {}ET\n",
+            x, baseline, ops
         ));
         if color.is_some() {
             page.push_str("0 0 0 rg\n");
@@ -223,7 +153,7 @@ impl Layout {
         text: &str,
         color: Option<[f32; 3]>,
     ) {
-        for line in wrap_text(text, font, size, max_width) {
+        for line in wrap_text(text, font, size, max_width, &self.fonts) {
             self.line(x, font, size, &line, color);
         }
     }
@@ -232,7 +162,7 @@ impl Layout {
         let size = BODY_SIZE;
         let leading = size * 1.32;
         let indent = 16.0;
-        let lines = wrap_text(text, Font::Regular, size, CONTENT_W - indent);
+        let lines = wrap_text(text, Font::Regular, size, CONTENT_W - indent, &self.fonts);
         for (index, line) in lines.iter().enumerate() {
             self.ensure(leading);
             let top = self.y;
@@ -498,96 +428,17 @@ fn compose(doc: &ResumeDocument) -> Layout {
 // Text measuring and wrapping
 // ---------------------------------------------------------------------------
 
-// Helvetica advance widths (units per 1000 em) for ASCII 32..=126.
-const HELVETICA_WIDTHS: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, // 32..=47
-    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, // 48..=57
-    278, 278, 584, 584, 584, 556, 1015, // 58..=64
-    667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667,
-    611, 722, 667, 944, 667, 667, 611, // 65..=90
-    278, 278, 278, 469, 556, 333, // 91..=96
-    556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
-    278, 556, 500, 722, 500, 500, 500, // 97..=122
-    334, 260, 334, 584, // 123..=126
-];
-
-// Helvetica-Bold advance widths (units per 1000 em) for ASCII 32..=126.
-const HELVETICA_BOLD_WIDTHS: [u16; 95] = [
-    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, // 32..=47
-    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, // 48..=57
-    333, 333, 584, 584, 584, 611, 975, // 58..=64
-    722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667,
-    611, 722, 667, 944, 667, 667, 611, // 65..=90
-    333, 278, 333, 584, 556, 333, // 91..=96
-    556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556,
-    333, 611, 556, 778, 556, 556, 500, // 97..=122
-    389, 280, 389, 584, // 123..=126
-];
-
-/// Map a Unicode character to its WinAnsi code. Unsupported characters become
-/// '?' (the layout stays valid; no hidden data is added).
-fn winansi_byte(ch: char) -> u8 {
-    match ch {
-        ' '..='~' => ch as u8,
-        '\u{00A0}'..='\u{00FF}' => ch as u8,
-        '\u{2018}' => 0x91,
-        '\u{2019}' => 0x92,
-        '\u{201C}' => 0x93,
-        '\u{201D}' => 0x94,
-        '\u{2022}' => 0x95,
-        '\u{2013}' => 0x96,
-        '\u{2014}' => 0x97,
-        '\u{2026}' => 0x85,
-        '\u{20AC}' => 0x80,
-        '\u{2122}' => 0x99,
-        '\u{0160}' => 0x8A,
-        '\u{0161}' => 0x9A,
-        '\u{017D}' => 0x8E,
-        '\u{017E}' => 0x9E,
-        '\u{0152}' => 0x8C,
-        '\u{0153}' => 0x9C,
-        '\u{0178}' => 0x9F,
-        '\t' | '\n' | '\r' => b' ',
-        _ => b'?',
-    }
+fn text_width(text: &str, font: Font, size: f32, fonts: &TextEngine) -> f32 {
+    fonts.text_width(text, font.style(), size)
 }
 
-/// Encode text for a PDF literal string: only spaces, visible ASCII and octal
-/// escapes for WinAnsi bytes above 126 appear in the output.
-fn encode_pdf_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        let byte = winansi_byte(ch);
-        match byte {
-            b'(' => out.push_str("\\("),
-            b')' => out.push_str("\\)"),
-            b'\\' => out.push_str("\\\\"),
-            32..=126 => out.push(byte as char),
-            _ => out.push_str(&format!("\\{byte:03o}")),
-        }
-    }
-    out
-}
-
-fn char_width_units(byte: u8, font: Font) -> f32 {
-    match byte {
-        32..=126 => font.widths()[(byte - 32) as usize] as f32,
-        0x95 => 350.0,             // bullet
-        0x96 | 0x97 | 0x85 => 1000.0, // dashes and ellipsis
-        0xA0 => 278.0,             // non-breaking space
-        _ => 556.0,
-    }
-}
-
-fn text_width(text: &str, font: Font, size: f32) -> f32 {
-    let units: f32 = text
-        .chars()
-        .map(|ch| char_width_units(winansi_byte(ch), font))
-        .sum();
-    units * size / 1000.0
-}
-
-fn wrap_text(text: &str, font: Font, size: f32, max_width: f32) -> Vec<String> {
+fn wrap_text(
+    text: &str,
+    font: Font,
+    size: f32,
+    max_width: f32,
+    fonts: &TextEngine,
+) -> Vec<String> {
     let a = max_width.max(20.0);
     let max_width = a;
     let mut lines: Vec<String> = Vec::new();
@@ -596,12 +447,12 @@ fn wrap_text(text: &str, font: Font, size: f32, max_width: f32) -> Vec<String> {
     for word in text.split_whitespace() {
         // Break a word that is wider than the line into pieces.
         let mut pieces: Vec<String> = Vec::new();
-        if text_width(word, font, size) > max_width {
+        if text_width(word, font, size, fonts) > max_width {
             let mut chunk = String::new();
             for ch in word.chars() {
                 let mut test = chunk.clone();
                 test.push(ch);
-                if text_width(&test, font, size) > max_width && !chunk.is_empty() {
+                if text_width(&test, font, size, fonts) > max_width && !chunk.is_empty() {
                     pieces.push(std::mem::take(&mut chunk));
                 }
                 chunk.push(ch);
@@ -625,7 +476,7 @@ fn wrap_text(text: &str, font: Font, size: f32, max_width: f32) -> Vec<String> {
                 current.push_str(&piece);
             } else {
                 let candidate = format!("{current} {piece}");
-                if text_width(&candidate, font, size) <= max_width {
+                if text_width(&candidate, font, size, fonts) <= max_width {
                     current = candidate;
                 } else {
                     lines.push(std::mem::take(&mut current));
@@ -718,15 +569,21 @@ mod tests {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    fn extracted_text(bytes: &[u8]) -> String {
+        match pdf_extract::extract_text_from_mem(bytes) {
+            Ok(text) => text,
+            Err(error) => panic!("cannot extract PDF text: {error}"),
+        }
+    }
+
     #[test]
-    fn width_tables_have_one_entry_per_ascii_character() {
-        assert_eq!(HELVETICA_WIDTHS.len(), 95);
-        assert_eq!(HELVETICA_BOLD_WIDTHS.len(), 95);
-        // Spot checks from the Helvetica and Helvetica-Bold AFM tables.
-        assert_eq!(HELVETICA_WIDTHS[0], 278); // space
-        assert_eq!(HELVETICA_WIDTHS[(b'A' - 32) as usize], 667);
-        assert_eq!(HELVETICA_BOLD_WIDTHS[(b'A' - 32) as usize], 722);
-        assert_eq!(HELVETICA_WIDTHS[94], 584); // ~
+    fn text_width_scales_with_size_and_handles_non_latin() {
+        let engine = TextEngine::new();
+        let small = engine.text_width("Resume", Style::Regular, 10.0);
+        let large = engine.text_width("Resume", Style::Regular, 20.0);
+        assert!((large - 2.0 * small).abs() < 0.01);
+        let cjk = engine.text_width("李华", Style::Regular, 10.0);
+        assert!(cjk >= 20.0, "CJK glyphs should be about one em wide: {cjk}");
     }
 
     #[test]
@@ -737,33 +594,43 @@ mod tests {
         assert!(text.starts_with("%PDF-1.4\n"));
         assert!(text.ends_with("%%EOF\n"));
         assert!(text.contains("/Type /Catalog"));
-        assert!(text.contains("/BaseFont /Helvetica "));
-        assert!(text.contains("/BaseFont /Helvetica-Bold "));
-        assert!(text.contains("/Encoding /WinAnsiEncoding"));
+        // Text is set in embedded subset fonts, not standard Helvetica.
+        assert!(text.contains("/Subtype /Type0"));
+        assert!(text.contains("/Subtype /CIDFontType2"));
+        assert!(text.contains("/Encoding /Identity-H"));
+        assert!(text.contains("/FontFile2"));
+        assert!(text.contains("/ToUnicode"));
         assert!(text.contains("/Count 1"));
         assert!(text.contains("/Type /Page /Parent"));
         // Metadata carries the name only.
         assert!(text.contains("/Author (Alex Sample)"));
         assert!(text.contains("/Creator (ResumeHydra)"));
-        // Real text in the content stream, with escaped parentheses.
-        assert!(text.contains("(Alex Sample)"));
-        assert!(text.contains("(Independent Developer, Sample Works)"));
-        assert!(text.contains("Built sample tools"));
-        assert!(text.contains("\\(with parentheses\\)"));
-        assert!(text.contains("(Technical Skills)"));
-        assert!(text.contains("Groundskeeper, Sample Club, 2015 to 2018"));
-        // xref offset points at the xref table.
-        let startxref_at = text.rfind("startxref\n").unwrap();
-        let offset: usize = text[startxref_at + "startxref\n".len()..]
-            .lines()
-            .next()
-            .unwrap()
-            .trim()
-            .parse()
+        // The text layer holds the resume text, with parentheses intact.
+        let extracted = extracted_text(&bytes);
+        for expected in [
+            "Alex Sample",
+            "Independent Developer, Sample Works",
+            "Built sample tools (with parentheses)",
+            "Technical Skills",
+            "Groundskeeper, Sample Club, 2015 to 2018",
+        ] {
+            assert!(
+                extracted.contains(expected),
+                "missing {expected:?} in PDF text: {extracted}"
+            );
+        }
+        // xref offset points at the xref table. Fonts are binary, so offsets
+        // are read from the raw bytes, not from the lossy text view.
+        let marker = b"startxref\n";
+        let startxref_at = bytes
+            .windows(marker.len())
+            .rposition(|window| window == marker)
             .unwrap();
+        let tail = std::str::from_utf8(&bytes[startxref_at + marker.len()..]).unwrap();
+        let offset: usize = tail.lines().next().unwrap().trim().parse().unwrap();
         assert!(bytes[offset..].starts_with(b"xref\n"));
         // Every xref entry points at "N 0 obj".
-        let xref = &text[offset..];
+        let xref = std::str::from_utf8(&bytes[offset..]).unwrap();
         let entries: Vec<&str> = xref
             .lines()
             .skip(3)
@@ -773,7 +640,7 @@ mod tests {
             let entry_offset: usize = entry[..10].parse().unwrap();
             let expected = format!("{} 0 obj", index + 1);
             assert!(
-                text[entry_offset..].starts_with(&expected),
+                bytes[entry_offset..].starts_with(expected.as_bytes()),
                 "object {index} offset is wrong"
             );
         }
@@ -816,8 +683,9 @@ mod tests {
         assert!(count >= 2, "expected multiple pages, got {count}");
         assert_eq!(text.matches("/Type /Page /Parent").count(), count);
         assert_eq!(text.matches("/Type /Page /Parent").count() >= 2, true);
-        assert!(text.contains("Bullet number 120"));
-        assert!(text.contains("Bullet number 1:"));
+        let extracted = extracted_text(&bytes);
+        assert!(extracted.contains("Bullet number 120"));
+        assert!(extracted.contains("Bullet number 1:"));
     }
 
     #[test]
@@ -857,20 +725,53 @@ mod tests {
     }
 
     #[test]
-    fn unicode_is_encoded_safely() {
+    fn non_latin_text_survives_in_the_pdf() {
         let mut doc = ResumeDocument::new("Unicode");
-        doc.basics.name = "José Müller — 构建工具".into();
-        doc.summary = "Speaks Español, Deutsch & 日本語.".into();
+        doc.basics.name = "José Müller 李华".into();
+        doc.basics.headline = "Разработчик • エンジニア • 김민수".into();
+        doc.summary = "Speaks Español, Deutsch, 日本語 and 한국어. Straße, Łódź.".into();
+        doc.experience = vec![ExperienceEntry {
+            id: "exp-unicode".into(),
+            company: "Acme 公司".into(),
+            role: "Разработчик".into(),
+            start: "2021".into(),
+            end: "present".into(),
+            is_current: true,
+            bullets: vec![
+                "Improved 日本語 support for 李华 and 한글 customers.".into(),
+                "Сделал тесты для 构建工具.".into(),
+            ],
+            ..Default::default()
+        }];
         let bytes = render(&doc).unwrap();
-        let text = pdf_text(&bytes);
-        assert!(text.starts_with("%PDF-1.4"));
-        // WinAnsi octal escapes for é (0xE9) and ü (0xFC).
-        assert!(text.contains("Jos\\351 M\\374ller"));
-        assert!(text.contains("Espa\\361ol"));
-        // Unsupported CJK is replaced with '?', never breaks the PDF.
-        assert!(text.contains("?"));
-        assert!(text.ends_with("%%EOF\n"));
-        assert!(text.contains("/Count 1"));
+        let raw = pdf_text(&bytes);
+        assert!(raw.starts_with("%PDF-1.4"));
+        assert!(raw.ends_with("%%EOF\n"));
+        assert!(raw.contains("/ToUnicode"));
+        // Non-Latin metadata is stored as UTF-16BE, not as question marks.
+        assert!(raw.contains("/Author <FEFF"));
+        assert!(!raw.contains("Jos?"));
+        let extracted = extracted_text(&bytes);
+        for expected in [
+            "José Müller 李华",
+            "Разработчик",
+            "エンジニア",
+            "김민수",
+            "Español",
+            "Straße",
+            "Łódź",
+            "日本語",
+            "한국어",
+            "Acme 公司",
+            "构建工具",
+            "한글",
+        ] {
+            assert!(
+                extracted.contains(expected),
+                "missing {expected:?} in PDF text: {extracted}"
+            );
+        }
+        assert!(!extracted.contains('?'), "PDF text has a question mark: {extracted}");
     }
 
     #[test]
@@ -890,9 +791,11 @@ mod tests {
         doc.summary = format!("Start {} End", "x".repeat(400));
         let bytes = render(&doc).unwrap();
         let text = pdf_text(&bytes);
-        assert!(text.contains("End"));
-        // The long word is split across several Tj operators.
-        assert!(text.matches("(xxxxxxxxxx").count() > 3);
+        let extracted = extracted_text(&bytes);
+        assert!(extracted.contains("Start"));
+        assert!(extracted.contains("End"));
+        // The long word is split across several text-show operators.
+        assert!(text.matches(" Tj ").count() > 3);
     }
 
     #[test]
@@ -903,6 +806,8 @@ mod tests {
         path.push(format!("resumehydra-pdf-test-{}.pdf", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let output = std::process::Command::new("pdftotext")
+            .arg("-enc")
+            .arg("UTF-8")
             .arg("-layout")
             .arg(&path)
             .arg("-")
@@ -924,5 +829,40 @@ mod tests {
         assert!(text.contains("Built sample tools (with parentheses)"));
         assert!(text.contains("Languages: Rust, TypeScript, Go"));
         assert!(text.contains("High school diploma"));
+    }
+
+    #[test]
+    fn pdftotext_reads_non_latin_text_when_available() {
+        let mut doc = ResumeDocument::new("Unicode");
+        doc.basics.name = "José Müller 李华".into();
+        doc.summary = "Дмитрий, 山田, 김민수. Straße.".into();
+        let bytes = render(&doc).unwrap();
+        let mut path = std::env::temp_dir();
+        path.push(format!("resumehydra-pdf-unicode-test-{}.pdf", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let output = std::process::Command::new("pdftotext")
+            .arg("-enc")
+            .arg("UTF-8")
+            .arg("-layout")
+            .arg(&path)
+            .arg("-")
+            .output();
+        let _ = std::fs::remove_file(&path);
+        let output = match output {
+            Ok(output) => output,
+            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+        };
+        assert!(
+            output.status.success(),
+            "pdftotext failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        for expected in ["José Müller 李华", "Дмитрий", "山田", "김민수", "Straße"] {
+            assert!(
+                text.contains(expected),
+                "pdftotext missed {expected:?}: {text}"
+            );
+        }
     }
 }

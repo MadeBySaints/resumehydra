@@ -34,9 +34,11 @@ your own computer.
   your length, entries or lines.
 - **Your data out**: export PDF, DOCX, Markdown, plain text, a self-contained
   HTML page, a lossless backup, or JSON Resume. Each export opens a save
-  location dialog and confirms when the file is written. Import JSON Resume, a
-  backup, DOCX, or a text-based PDF. PDF import is a best-effort draft; review
-  it.
+  location dialog and confirms when the file is written. Resume and cover
+  letter PDFs embed the fonts they use, so names and text with accent marks,
+  Cyrillic, Chinese, Japanese or Korean letters stay readable and copyable.
+  Import JSON Resume, a backup, DOCX, or a text-based PDF. PDF import is a
+  best-effort draft; review it.
 
 ## Install
 
@@ -158,7 +160,7 @@ given.
 
 ## Build from source
 
-You need Rust 1.75 or newer. The desktop app uses Tauri 2.
+You need Rust 1.85 or newer. The desktop app uses Tauri 2.
 
 ```bash
 cargo build --release --locked
@@ -208,8 +210,12 @@ screenshots/               pictures used in this README
 MIT. See [LICENSE](LICENSE).
 
 Third-party crates used directly: `serde`, `serde_json`, `chrono`, `clap`,
-`tiny_http`, `ureq` (MIT OR Apache-2.0), `uuid` (Apache-2.0 OR MIT), `zip`
-(MIT), `roxmltree` (MIT OR Apache-2.0), and the Tauri 2 crates
-(MIT OR Apache-2.0). `Cargo.lock` pins every transitive dependency. No fonts
-are bundled: the editor uses fonts already on the computer and exported PDFs
-use the standard PDF fonts.
+`tiny_http`, `ureq`, `ttf-parser`, `subsetter` (MIT OR Apache-2.0), `uuid`
+(Apache-2.0 OR MIT), `zip` (MIT), `roxmltree` (MIT OR Apache-2.0), and the
+Tauri 2 crates (MIT OR Apache-2.0). `Cargo.lock` pins every transitive
+dependency.
+
+PDF export bundles subsets of the Noto Sans, Noto Sans SC and Noto Sans KR
+fonts from Google Fonts. They are licensed under the SIL Open Font License 1.1;
+the license texts are in `crates/resumehydra-core/assets/fonts/`. The editor
+uses fonts already on the computer.

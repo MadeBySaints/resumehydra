@@ -10,6 +10,7 @@ pub mod html;
 pub mod jsonresume;
 pub mod markdown;
 pub mod pdf;
+mod pdf_text;
 pub mod text;
 
 /// Export formats offered by the CLI, the local server and the UI.
