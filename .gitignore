@@ -1,6 +1,5 @@
 # Build output
 /target/
-**/target/
 dist/
 /src-tauri/gen/
 
@@ -9,12 +8,24 @@ dist/
 *.docx
 /build_resume.py
 
-# Freebuff project files
+# Local tool files
 /.freebuff/
+
+# Environment and logs
+.env
+.env.*
+!.env.example
+*.log
+
+# Tool caches
+node_modules/
+__pycache__/
+*.pyc
 
 # OS and editor files
 .DS_Store
 Thumbs.db
+desktop.ini
 *.swp
 .idea/
 .vscode/
