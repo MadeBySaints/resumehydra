@@ -682,7 +682,7 @@ mod tests {
             .unwrap();
         assert!(count >= 2, "expected multiple pages, got {count}");
         assert_eq!(text.matches("/Type /Page /Parent").count(), count);
-        assert_eq!(text.matches("/Type /Page /Parent").count() >= 2, true);
+        assert!(text.matches("/Type /Page /Parent").count() >= 2);
         let extracted = extracted_text(&bytes);
         assert!(extracted.contains("Bullet number 120"));
         assert!(extracted.contains("Bullet number 1:"));
@@ -815,7 +815,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),
@@ -850,7 +853,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),

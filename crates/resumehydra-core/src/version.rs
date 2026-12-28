@@ -117,7 +117,7 @@ fn migrate_0_to_1(object: &mut Map<String, Value>) -> Result<(), String> {
         object.insert("title".into(), Value::from(title));
     }
     if !object.contains_key("headings") {
-        object.insert("headings".into(), Value::from(serde_json::json!({})));
+        object.insert("headings".into(), serde_json::json!({}));
     }
     Ok(())
 }
@@ -189,11 +189,6 @@ pub fn to_json_pretty(doc: &ResumeDocument) -> String {
     let mut text = serde_json::to_string_pretty(&to_value(doc)).unwrap_or_default();
     text.push('\n');
     text
-}
-
-/// Serialize a document to compact JSON.
-pub fn to_json_compact(doc: &ResumeDocument) -> String {
-    serde_json::to_string(&to_value(doc)).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -980,7 +980,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping cover letter PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),
@@ -1014,7 +1017,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping cover letter PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),
