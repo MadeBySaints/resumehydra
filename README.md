@@ -43,9 +43,10 @@ AI help is optional. You can fill everything in by hand.
   your length, entries or lines.
 - **Your data out**: export PDF, DOCX, Markdown, plain text, a self-contained
   HTML page, a lossless backup, or JSON Resume. Where your system has a
-  save-file dialog, each export opens it and confirms when the file is written.
-  Where it does not, or if the dialog fails, the app starts a download; check
-  your browser's download folder to find the file. Resume and cover letter
+  save-file dialog, each export opens it and confirms when the file is written,
+  or shows an error if the write fails. Where the save dialog is not available,
+  the app starts a download; check your browser's download folder to find the
+  file. Resume and cover letter
   PDFs embed the fonts they use, so names and text with accent marks,
   Cyrillic, Chinese, Japanese or Korean letters stay readable and copyable.
   Characters the bundled fonts do not have (for example Arabic, Hebrew, Thai,
