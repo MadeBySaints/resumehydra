@@ -89,16 +89,93 @@ impl fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
+/// Non-fatal warning from an export.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportWarning {
+    /// Characters that have no glyph in any bundled PDF font and show as `?`.
+    pub missing_chars: Vec<char>,
+}
+
+impl ExportWarning {
+    pub fn is_empty(&self) -> bool {
+        self.missing_chars.is_empty()
+    }
+
+    /// Short ASCII message for the CLI, server header and UI; `None` when clean.
+    pub fn message(&self) -> Option<String> {
+        let count = self.missing_chars.len();
+        if count == 0 {
+            return None;
+        }
+        if count == 1 {
+            let ch = self.missing_chars[0];
+            return Some(format!(
+                "1 character is not in the bundled PDF fonts and shows as ? in the PDF (U+{:04X}).",
+                ch as u32
+            ));
+        }
+        let list = self
+            .missing_chars
+            .iter()
+            .take(5)
+            .map(|ch| format!("U+{:04X}", *ch as u32))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "{count} characters are not in the bundled PDF fonts and show as ? in the PDF (e.g. {list})."
+        ))
+    }
+}
+
+/// Export a document in the chosen format and return any non-fatal warning.
+pub fn export_with_warnings(
+    doc: &ResumeDocument,
+    format: Format,
+) -> Result<(Vec<u8>, ExportWarning), ExportError> {
+    match format {
+        Format::Pdf => pdf::render_with_warnings(doc),
+        Format::Docx => docx::render(doc).map(|bytes| (bytes, ExportWarning::default())),
+        Format::Markdown => Ok((markdown::render(doc).into_bytes(), ExportWarning::default())),
+        Format::Txt => Ok((text::render(doc).into_bytes(), ExportWarning::default())),
+        Format::Html => Ok((html::render(doc).into_bytes(), ExportWarning::default())),
+        Format::ResumeHydraJson => Ok((
+            crate::version::to_json_pretty(doc).into_bytes(),
+            ExportWarning::default(),
+        )),
+        Format::JsonResume => serde_json::to_vec_pretty(&jsonresume::to_jsonresume(doc))
+            .map(|bytes| (bytes, ExportWarning::default()))
+            .map_err(|e| ExportError(e.to_string())),
+    }
+}
+
 /// Export a document in the chosen format.
 pub fn export(doc: &ResumeDocument, format: Format) -> Result<Vec<u8>, ExportError> {
-    match format {
-        Format::Pdf => pdf::render(doc),
-        Format::Docx => docx::render(doc),
-        Format::Markdown => Ok(markdown::render(doc).into_bytes()),
-        Format::Txt => Ok(text::render(doc).into_bytes()),
-        Format::Html => Ok(html::render(doc).into_bytes()),
-        Format::ResumeHydraJson => Ok(crate::version::to_json_pretty(doc).into_bytes()),
-        Format::JsonResume => serde_json::to_vec_pretty(&jsonresume::to_jsonresume(doc))
-            .map_err(|e| ExportError(e.to_string())),
+    export_with_warnings(doc, format).map(|(bytes, _)| bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ResumeDocument;
+
+    #[test]
+    fn warnings_are_only_reported_for_missing_pdf_glyphs() {
+        let mut doc = ResumeDocument::default();
+        doc.basics.name = "Alex 😀".into();
+        let (_, warning) = export_with_warnings(&doc, Format::Pdf).unwrap();
+        assert!(warning.missing_chars.contains(&'😀'));
+        let message = warning.message().expect("missing glyphs must produce a message");
+        assert!(message.is_ascii(), "message must be ASCII: {message}");
+        assert!(message.contains("U+1F600"), "message must name the character: {message}");
+
+        let (_, docx) = export_with_warnings(&doc, Format::Docx).unwrap();
+        assert!(docx.is_empty());
+        assert!(docx.message().is_none());
+
+        let mut clean = ResumeDocument::default();
+        clean.basics.name = "José Дмитрий 李华 한글".into();
+        let (_, warning) = export_with_warnings(&clean, Format::Pdf).unwrap();
+        assert!(warning.is_empty());
+        assert!(warning.message().is_none());
     }
 }

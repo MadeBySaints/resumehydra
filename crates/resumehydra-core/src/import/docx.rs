@@ -13,6 +13,12 @@ use crate::{new_id, now_rfc3339};
 
 const MAX_ENTRY_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
+/// Total decompressed bytes the importer reads across all parts (the main
+/// document plus headers and footers). This stops a crafted DOCX from
+/// expanding to gigabytes while still allowing large real resumes.
+const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum number of header and footer XML parts processed.
+const MAX_HEADER_FOOTER_PARTS: usize = 64;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Para {
@@ -58,12 +64,14 @@ pub fn import(bytes: &[u8]) -> Result<ResumeDocument, ImportError> {
         .iter()
         .position(|name| name == "word/document.xml")
         .ok_or_else(|| ImportError("the DOCX file has no word/document.xml".into()))?;
-    let document_xml = read_entry(&mut archive, doc_index)?;
+    let mut budget = ReadBudget::new();
+    let document_xml = read_entry(&mut archive, doc_index, &mut budget)?;
     let document_text = String::from_utf8_lossy(&document_xml).into_owned();
     let paras = parse_paragraphs(&document_text)?;
 
     // Header and footer text often holds contact details.
     let mut extra_texts: Vec<String> = Vec::new();
+    let mut extra_parts = 0usize;
     for (index, name) in names.iter().enumerate() {
         let lower = name.to_ascii_lowercase();
         let is_header = lower.starts_with("word/header")
@@ -73,7 +81,13 @@ pub fn import(bytes: &[u8]) -> Result<ResumeDocument, ImportError> {
             && lower.ends_with(".xml")
             && !lower.contains(".rels");
         if (is_header || is_footer) && index != doc_index {
-            let data = read_entry(&mut archive, index)?;
+            extra_parts += 1;
+            if extra_parts > MAX_HEADER_FOOTER_PARTS {
+                return Err(ImportError(format!(
+                    "the DOCX file has too many headers or footers ({extra_parts})"
+                )));
+            }
+            let data = read_entry(&mut archive, index, &mut budget)?;
             let xml = String::from_utf8_lossy(&data);
             if let Ok(extra) = parse_paragraphs(&xml) {
                 extra_texts.extend(
@@ -255,17 +269,41 @@ pub(crate) fn build_document(
     Ok(doc)
 }
 
+/// Tracks the remaining decompressed bytes the importer may read.
+struct ReadBudget {
+    remaining: u64,
+}
+
+impl ReadBudget {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_TOTAL_BYTES,
+        }
+    }
+
+    fn take(&mut self, amount: u64) -> Result<(), ImportError> {
+        if amount > self.remaining {
+            return Err(ImportError("the DOCX file is too large to import".into()));
+        }
+        self.remaining -= amount;
+        Ok(())
+    }
+}
+
 fn read_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     index: usize,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<u8>, ImportError> {
     let mut file = archive
         .by_index(index)
         .map_err(|e| ImportError(format!("could not read a part of the DOCX file: {e}")))?;
     let name = file.name().to_string();
-    if file.size() > MAX_ENTRY_BYTES {
+    let declared = file.size();
+    if declared > MAX_ENTRY_BYTES {
         return Err(ImportError(format!("the DOCX part {name} is too large to import")));
     }
+    budget.take(declared)?;
     let mut data = Vec::new();
     let mut limited = file.by_ref().take(MAX_ENTRY_BYTES + 1);
     limited
@@ -273,6 +311,10 @@ fn read_entry<R: Read + Seek>(
         .map_err(|e| ImportError(format!("could not read the DOCX part {name}: {e}")))?;
     if data.len() as u64 > MAX_ENTRY_BYTES {
         return Err(ImportError(format!("the DOCX part {name} is too large to import")));
+    }
+    if data.len() as u64 > declared {
+        // The zip header understated the uncompressed size: charge the extra.
+        budget.take(data.len() as u64 - declared)?;
     }
     Ok(data)
 }
@@ -1423,5 +1465,73 @@ mod tests {
             String::new()
         ));
         assert_eq!(job_heading("Developer", "Example Studio", ""), "Developer, Example Studio");
+    }
+
+    const SMALL_DOCUMENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>Sample Person</w:t></w:r></w:p>
+<w:p><w:r><w:t>Built a sample app.</w:t></w:r></w:p>
+</w:body></w:document>"#;
+
+    #[test]
+    fn too_many_headers_are_refused() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("word/document.xml", options).unwrap();
+            zip.write_all(SMALL_DOCUMENT.as_bytes()).unwrap();
+            let header = r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Sample</w:t></w:r></w:p></w:hdr>"#;
+            for n in 1..=(MAX_HEADER_FOOTER_PARTS + 1) {
+                zip.start_file(format!("word/header{n}.xml"), options)
+                    .unwrap();
+                zip.write_all(header.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let bytes = cursor.into_inner();
+        let err = import(&bytes).unwrap_err();
+        assert!(
+            err.0.contains("too many headers or footers"),
+            "unexpected error: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn oversized_total_is_refused() {
+        // Each header is under the per-entry limit, but together they exceed
+        // the total budget. Deflate makes the test zip small on disk and fast.
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let stored =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("word/document.xml", stored).unwrap();
+            zip.write_all(SMALL_DOCUMENT.as_bytes()).unwrap();
+            let deflated =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let header_size = 20 * 1024 * 1024usize;
+            let chunk = vec![b' '; 64 * 1024];
+            for n in 1..=3 {
+                zip.start_file(format!("word/header{n}.xml"), deflated)
+                    .unwrap();
+                let mut left = header_size;
+                while left > 0 {
+                    let take = left.min(chunk.len());
+                    zip.write_all(&chunk[..take]).unwrap();
+                    left -= take;
+                }
+            }
+            zip.finish().unwrap();
+        }
+        let bytes = cursor.into_inner();
+        let err = import(&bytes).unwrap_err();
+        assert!(
+            err.0.contains("too large"),
+            "unexpected error: {}",
+            err.0
+        );
     }
 }

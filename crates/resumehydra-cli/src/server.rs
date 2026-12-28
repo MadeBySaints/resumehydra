@@ -4,6 +4,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde::Serialize;
 use tiny_http::{Header, Request, Response, Server};
@@ -27,6 +28,9 @@ const STYLE_CSS: &str = include_str!("../web/style.css");
 
 const MAX_JSON_BODY: usize = 2 * 1024 * 1024;
 const MAX_IMPORT_BODY: usize = 10 * 1024 * 1024;
+/// Most requests handled at the same time. AI calls can take up to two minutes;
+/// other requests keep working while a few of them run.
+const MAX_INFLIGHT: usize = 8;
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -36,6 +40,73 @@ struct Log {
     method: String,
     path: String,
     status: u16,
+}
+
+/// A small counting semaphore with a fixed number of in-flight slots.
+struct Inflight {
+    available: Mutex<usize>,
+    condvar: Condvar,
+}
+
+impl Inflight {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            available: Mutex::new(limit.max(1)),
+            condvar: Condvar::new(),
+        })
+    }
+
+    /// Wait for a free slot. The returned guard gives the slot back on drop,
+    /// also when the request thread panics.
+    fn acquire(self: &Arc<Self>) -> InflightGuard {
+        let mut available = self
+            .available
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while *available == 0 {
+            available = self
+                .condvar
+                .wait(available)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+        *available -= 1;
+        InflightGuard {
+            inflight: Arc::clone(self),
+        }
+    }
+}
+
+struct InflightGuard {
+    inflight: Arc<Inflight>,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut available = self
+            .inflight
+            .available
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *available += 1;
+        self.inflight.condvar.notify_one();
+    }
+}
+
+/// Run one task on its own thread within the in-flight limit. The caller waits
+/// for a free slot first, so the queue stays bounded. If the thread cannot be
+/// started, the slot is released and the error is returned.
+fn spawn_bounded<F>(limiter: &Arc<Inflight>, run: F) -> std::io::Result<()>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let permit = limiter.acquire();
+    std::thread::Builder::new()
+        .name("resumehydra-request".into())
+        .spawn(move || {
+            let _permit = permit;
+            run();
+        })
+        .map(|_| ())
 }
 
 /// Run the local server until the process is stopped.
@@ -50,10 +121,20 @@ pub fn serve(data_dir: PathBuf, port: u16) -> Result<(), String> {
     println!("Open the address in a browser. Press Ctrl+C to stop.");
     let _ = std::io::stdout().flush();
 
+    let store = Arc::new(store);
+    let limiter = Inflight::new(MAX_INFLIGHT);
     for request in server.incoming_requests() {
-        let log = handle(&store, actual_port, request);
-        println!("{} {} -> {}", log.method, log.path, log.status);
-        let _ = std::io::stdout().flush();
+        let store = Arc::clone(&store);
+        let limiter = Arc::clone(&limiter);
+        let result = spawn_bounded(&limiter, move || {
+            let log = handle(&store, actual_port, request);
+            println!("{} {} -> {}", log.method, log.path, log.status);
+            let _ = std::io::stdout().flush();
+        });
+        if let Err(e) = result {
+            eprintln!("cannot handle the request: {e}");
+            let _ = std::io::stderr().flush();
+        }
     }
     Ok(())
 }
@@ -66,8 +147,17 @@ pub fn start_in_process(data_dir: PathBuf, port: u16) -> Result<u16, String> {
     std::thread::Builder::new()
         .name("resumehydra-local-server".into())
         .spawn(move || {
+            let store = Arc::new(store);
+            let limiter = Inflight::new(MAX_INFLIGHT);
             for request in server.incoming_requests() {
-                let _log = handle(&store, actual_port, request);
+                let store = Arc::clone(&store);
+                let limiter = Arc::clone(&limiter);
+                if let Err(e) = spawn_bounded(&limiter, move || {
+                    let _log = handle(&store, actual_port, request);
+                }) {
+                    eprintln!("cannot handle the request: {e}");
+                    let _ = std::io::stderr().flush();
+                }
             }
         })
         .map_err(|e| format!("cannot start the local server thread: {e}"))?;
@@ -125,6 +215,29 @@ fn respond(
     );
     if let Some((name, value)) = extra {
         response = response.with_header(header(name, value));
+    }
+    let _ = request.respond(response);
+    status
+}
+
+const EXPORT_WARNING_HEADER: &str = "X-ResumeHydra-Warning";
+
+fn respond_file(
+    request: Request,
+    status: u16,
+    content_type: &str,
+    body: Vec<u8>,
+    disposition: &str,
+    warning: Option<&str>,
+) -> u16 {
+    let mut response = base_headers(
+        Response::from_data(body)
+            .with_status_code(status)
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("Content-Disposition", disposition)),
+    );
+    if let Some(message) = warning {
+        response = response.with_header(header(EXPORT_WARNING_HEADER, message));
     }
     let _ = request.respond(response);
     status
@@ -519,16 +632,18 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
                 Ok(doc) => doc,
                 Err(e) => return respond_error(request, 500, e),
             };
-            match export::export(&doc, format) {
-                Ok(bytes) => {
+            match export::export_with_warnings(&doc, format) {
+                Ok((bytes, warning)) => {
                     let filename = format!("{}.{}", file_stem(&doc), format.extension());
                     let disposition = format!("attachment; filename=\"{filename}\"");
-                    respond(
+                    let message = warning.message();
+                    respond_file(
                         request,
                         200,
                         format.mime(),
                         bytes,
-                        Some(("Content-Disposition", disposition.as_str())),
+                        &disposition,
+                        message.as_deref(),
                     )
                 }
                 Err(e) => respond_error(request, 500, format!("export failed: {e}")),
@@ -882,17 +997,19 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
                 Ok(doc) => doc,
                 Err((status, message)) => return respond_error(request, status, message),
             };
-            match cover_export::export(&doc, format) {
-                Ok(bytes) => {
+            match cover_export::export_with_warnings(&doc, format) {
+                Ok((bytes, warning)) => {
                     let stem = cover::export_file_stem(&doc).replace('"', "");
                     let filename = format!("{}.{}", stem, format.extension());
                     let disposition = format!("attachment; filename=\"{filename}\"");
-                    respond(
+                    let message = warning.message();
+                    respond_file(
                         request,
                         200,
                         format.mime(),
                         bytes,
-                        Some(("Content-Disposition", disposition.as_str())),
+                        &disposition,
+                        message.as_deref(),
                     )
                 }
                 Err(e) => respond_error(request, 500, format!("export failed: {e}")),
@@ -1025,6 +1142,34 @@ fn file_stem(doc: &ResumeDocument) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn slow_request_does_not_block_another_request() {
+        let limiter = Inflight::new(2);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        spawn_bounded(&limiter, move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        })
+        .expect("start the slow request");
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the slow request did not start");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        spawn_bounded(&limiter, move || {
+            let _ = done_tx.send(());
+        })
+        .expect("start the second request");
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the second request was blocked by the slow one");
+
+        let _ = release_tx.send(());
+    }
 
     #[test]
     fn decodes_query_values() {

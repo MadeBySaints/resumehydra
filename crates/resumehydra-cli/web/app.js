@@ -150,7 +150,7 @@
 
   function showToast(message, kind) {
     if (!els.toasts) return;
-    const type = kind === 'error' ? 'error' : 'info';
+    const type = kind === 'error' ? 'error' : kind === 'warning' ? 'warning' : 'info';
     const toast = el('div', { class: 'toast toast-' + type, role: type === 'error' ? 'alert' : 'status' },
       el('span', { class: 'toast-msg', text: message }),
       el('button', {
@@ -162,7 +162,7 @@
       })
     );
     els.toasts.appendChild(toast);
-    const timeout = type === 'error' ? 9000 : 4500;
+    const timeout = type === 'error' || type === 'warning' ? 9000 : 4500;
     window.setTimeout(function () { if (toast.isConnected) toast.remove(); }, timeout);
   }
 
@@ -1378,7 +1378,7 @@
     const info = EXPORT_FORMATS[format] || {};
     const ext = info.ext || 'dat';
     if (typeof window.showSaveFilePicker === 'function') {
-      let handle;
+      let handle = null;
       try {
         handle = await window.showSaveFilePicker({
           suggestedName: filename,
@@ -1388,23 +1388,26 @@
       } catch (err) {
         if (err && err.name === 'AbortError') {
           showToast('Export cancelled.', 'info');
-          return;
+          return false;
         }
-        throw err;
+        // The picker is unavailable or blocked: use the download fallback below.
+        handle = null;
       }
-      let writable = null;
-      try {
-        writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-      } catch (err) {
-        if (writable && typeof writable.abort === 'function') {
-          try { await writable.abort(); } catch (abortErr) { /* keep the write error */ }
+      if (handle) {
+        let writable = null;
+        try {
+          writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+        } catch (err) {
+          if (writable && typeof writable.abort === 'function') {
+            try { await writable.abort(); } catch (abortErr) { /* keep the write error */ }
+          }
+          throw new Error('Could not write the file: ' + (err && err.message ? err.message : 'unknown error'));
         }
-        throw new Error('Could not write the file: ' + (err && err.message ? err.message : 'unknown error'));
+        showToast('Saved "' + (handle.name || filename) + '".', 'info');
+        return true;
       }
-      showToast('Saved "' + (handle.name || filename) + '".', 'info');
-      return;
     }
     const url = URL.createObjectURL(blob);
     const link = el('a', {
@@ -1417,7 +1420,8 @@
     link.click();
     link.remove();
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    showToast('Exported ' + filename + ' to your Downloads folder.', 'info');
+    showToast('Download started \u2014 check your browser\'s download folder.', 'info');
+    return true;
   }
 
   async function exportResume(format) {
@@ -1446,6 +1450,7 @@
         showToast('Could not export: ' + message, 'error');
         return;
       }
+      const warning = (response.headers.get('X-ResumeHydra-Warning') || '').trim();
       const bytes = await response.arrayBuffer();
       const responseType = response.headers.get('Content-Type') || '';
       const info = EXPORT_FORMATS[format] || {};
@@ -1453,7 +1458,8 @@
       const filename = exportFilenameFromResponse(response, format);
       const blob = new Blob([bytes], { type: responseType || mime });
       try {
-        await saveExportBlob(blob, filename, mime, info.description, format);
+        const saved = await saveExportBlob(blob, filename, mime, info.description, format);
+        if (saved && warning) showToast(warning, 'warning');
       } catch (err) {
         showToast('Could not save the export: ' + (err && err.message ? err.message : 'unknown error'), 'error');
       }

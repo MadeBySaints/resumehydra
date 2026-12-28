@@ -2,13 +2,15 @@
 //!
 //! The output is a single-column, US Letter PDF with a real text layer. Text
 //! is set in bundled Noto Sans fonts (regular, bold, italic and CJK fallbacks)
-//! embedded as subsets with a ToUnicode map, so names and text in any language
-//! stay readable and copyable. There are no images or hidden text. Lines are
+//! embedded as subsets with a ToUnicode map, so text in the supported scripts
+//! (accented Latin, Cyrillic, Chinese, Japanese, Korean) stays readable and
+//! copyable; other characters show as `?` and are reported in `ExportWarning`.
+//! There are no images or hidden text. Lines are
 //! wrapped by measured character widths and split across pages as needed.
 
 use super::docx::{contact_line, date_range, earlier_line, education_line, join_comma, job_heading};
 use super::pdf_text::{write_pdf, PdfInfo, Style, TextEngine};
-use super::ExportError;
+use super::{ExportError, ExportWarning};
 use crate::model::ResumeDocument;
 
 const PAGE_W: f32 = 612.0;
@@ -27,6 +29,13 @@ const BODY_SIZE: f32 = 10.0;
 
 /// Render a resume document as PDF bytes.
 pub fn render(doc: &ResumeDocument) -> Result<Vec<u8>, ExportError> {
+    render_with_warnings(doc).map(|(bytes, _)| bytes)
+}
+
+/// Render a resume document as PDF bytes and report any missing-glyph warning.
+pub fn render_with_warnings(
+    doc: &ResumeDocument,
+) -> Result<(Vec<u8>, ExportWarning), ExportError> {
     let layout = compose(doc);
     let name = doc.basics.name.trim();
     let title = if !doc.title.trim().is_empty() {
@@ -44,7 +53,11 @@ pub fn render(doc: &ResumeDocument) -> Result<Vec<u8>, ExportError> {
             name.to_string()
         },
     };
-    write_pdf(&layout.pages, &layout.fonts, PAGE_W, PAGE_H, &info)
+    let bytes = write_pdf(&layout.pages, &layout.fonts, PAGE_W, PAGE_H, &info)?;
+    let warning = ExportWarning {
+        missing_chars: layout.fonts.missing_chars(),
+    };
+    Ok((bytes, warning))
 }
 
 /// Number of pages this resume takes in the exported PDF. The app shows it in
@@ -587,6 +600,24 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_characters_produce_a_warning_and_supported_text_is_clean() {
+        let mut doc = sample_doc();
+        doc.basics.name = "Alex 😀".into();
+        doc.summary = "مرحبا".into();
+        let (_, warning) = render_with_warnings(&doc).unwrap();
+        assert!(warning.missing_chars.contains(&'😀'));
+        assert!(warning.missing_chars.contains(&'م'));
+        let message = warning.message().expect("missing glyphs must warn");
+        assert!(message.is_ascii(), "message must be ASCII: {message}");
+
+        let mut clean = sample_doc();
+        clean.basics.name = "José Дмитрий 李华 한글".into();
+        let (_, warning) = render_with_warnings(&clean).unwrap();
+        assert!(warning.is_empty());
+        assert!(warning.message().is_none());
+    }
+
+    #[test]
     fn renders_a_valid_single_page_pdf_with_text() {
         let doc = sample_doc();
         let bytes = render(&doc).unwrap();
@@ -682,7 +713,7 @@ mod tests {
             .unwrap();
         assert!(count >= 2, "expected multiple pages, got {count}");
         assert_eq!(text.matches("/Type /Page /Parent").count(), count);
-        assert_eq!(text.matches("/Type /Page /Parent").count() >= 2, true);
+        assert!(text.matches("/Type /Page /Parent").count() >= 2);
         let extracted = extracted_text(&bytes);
         assert!(extracted.contains("Bullet number 120"));
         assert!(extracted.contains("Bullet number 1:"));
@@ -815,7 +846,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),
@@ -850,7 +884,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let output = match output {
             Ok(output) => output,
-            Err(_) => return, // pdftotext is not installed; other tests cover the PDF.
+            Err(_) => {
+                eprintln!("skipping PDF text extraction test: pdftotext is not installed");
+                return;
+            }
         };
         assert!(
             output.status.success(),

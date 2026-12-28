@@ -3,11 +3,11 @@ members = ["crates/resumehydra-core", "crates/resumehydra-cli", "src-tauri"]
 resolver = "2"
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 license = "MIT"
 authors = ["Hydra Software"]
-rust-version = "1.85"
+rust-version = "1.92"
 
 [profile.release]
 lto = true

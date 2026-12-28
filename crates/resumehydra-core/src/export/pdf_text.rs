@@ -4,10 +4,13 @@
 //! wrapping and page breaks. This module measures text with bundled Noto Sans
 //! fonts, picks a font for each character (Latin, then Chinese/Japanese, then
 //! Korean), collects the glyphs a document uses, subsets the fonts, and writes
-//! a PDF with embedded Type0/CID fonts and a ToUnicode map. That keeps text in
-//! any language readable, copyable and searchable in the exported file.
+//! a PDF with embedded Type0/CID fonts and a ToUnicode map. Text in the
+//! supported scripts (accented Latin, Cyrillic, Chinese, Japanese, Korean)
+//! stays readable, copyable and searchable. Characters no bundled font has
+//! (for example Arabic, Hebrew, Thai, Devanagari or emoji) become `?` and are
+//! recorded in `TextEngine::missing_chars` so callers can warn the user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use subsetter::{subset, GlyphRemapper};
 use ttf_parser::{Face, GlyphId};
@@ -73,6 +76,7 @@ impl Style {
 pub struct TextEngine {
     faces: Vec<Face<'static>>,
     used: Vec<BTreeMap<u16, char>>,
+    missing: BTreeSet<char>,
 }
 
 fn spacing(ch: char) -> char {
@@ -91,6 +95,7 @@ impl TextEngine {
         Self {
             faces,
             used: vec![BTreeMap::new(); FONT_FILES.len()],
+            missing: BTreeSet::new(),
         }
     }
 
@@ -141,7 +146,11 @@ impl TextEngine {
     pub fn encode(&mut self, text: &str, style: Style) -> Vec<(usize, String)> {
         let mut runs: Vec<(usize, String)> = Vec::new();
         for ch in text.chars() {
-            let (index, gid, shown) = self.lookup(spacing(ch), style);
+            let original = spacing(ch);
+            let (index, gid, shown) = self.lookup(original, style);
+            if shown == '?' && original != '?' {
+                self.missing.insert(original);
+            }
             self.used[index].entry(gid).or_insert(shown);
             match runs.last_mut() {
                 Some((last, hex)) if *last == index => {
@@ -153,9 +162,9 @@ impl TextEngine {
         runs
     }
 
-    /// True when the document uses at least one glyph from the given font slot.
-    pub fn uses_font(&self, index: usize) -> bool {
-        self.used.get(index).map(|glyphs| !glyphs.is_empty()).unwrap_or(false)
+    /// Characters that have no glyph in any bundled font, in sorted order.
+    pub fn missing_chars(&self) -> Vec<char> {
+        self.missing.iter().copied().collect()
     }
 }
 
@@ -364,46 +373,21 @@ fn embed_font(
     Ok(type0_id)
 }
 
-// WinAnsi code for a character in PDF metadata strings, if it has one.
-fn winansi_byte(ch: char) -> Option<u8> {
-    match ch {
-        ' '..='~' => Some(ch as u8),
-        '\u{00A0}'..='\u{00FF}' => Some(ch as u8),
-        '\u{2018}' => Some(0x91),
-        '\u{2019}' => Some(0x92),
-        '\u{201C}' => Some(0x93),
-        '\u{201D}' => Some(0x94),
-        '\u{2022}' => Some(0x95),
-        '\u{2013}' => Some(0x96),
-        '\u{2014}' => Some(0x97),
-        '\u{2026}' => Some(0x85),
-        '\u{20AC}' => Some(0x80),
-        '\u{2122}' => Some(0x99),
-        '\u{0160}' => Some(0x8A),
-        '\u{0161}' => Some(0x9A),
-        '\u{017D}' => Some(0x8E),
-        '\u{017E}' => Some(0x9E),
-        '\u{0152}' => Some(0x8C),
-        '\u{0153}' => Some(0x9C),
-        '\u{0178}' => Some(0x9F),
-        _ => None,
-    }
-}
-
-// PDF text string: a readable literal for WinAnsi text, otherwise UTF-16BE
-// with a byte-order mark so non-Latin names stay intact in the metadata.
+// PDF text string: a readable literal for printable ASCII text, otherwise
+// UTF-16BE with a byte-order mark so any other characters (accented letters,
+// typographic quotes, dashes and non-Latin names) stay intact in the metadata.
+// PDF text strings use PDFDocEncoding, not WinAnsi, so non-ASCII bytes must not
+// be written as literal escapes.
 fn pdf_text_string(text: &str) -> String {
-    if text.chars().all(|ch| winansi_byte(ch).is_some()) {
+    if text.chars().all(|ch| matches!(ch, ' '..='~')) {
         let mut out = String::with_capacity(text.len() + 2);
         out.push('(');
         for ch in text.chars() {
-            let byte = winansi_byte(ch).unwrap_or(b'?');
-            match byte {
-                b'(' => out.push_str("\\("),
-                b')' => out.push_str("\\)"),
-                b'\\' => out.push_str("\\\\"),
-                32..=126 => out.push(byte as char),
-                _ => out.push_str(&format!("\\{byte:03o}")),
+            match ch {
+                '(' => out.push_str("\\("),
+                ')' => out.push_str("\\)"),
+                '\\' => out.push_str("\\\\"),
+                _ => out.push(ch),
             }
         }
         out.push(')');
@@ -508,9 +492,30 @@ mod tests {
         assert!(engine.text_width("Hello", Style::Regular, 10.0) > 0.0);
         assert!(engine.text_width("李华", Style::Regular, 10.0) > 0.0);
         let _ = engine.encode("Mixed José Дмитрий 李华 한글", Style::Regular);
-        assert!(engine.uses_font(LATIN_REGULAR));
-        assert!(engine.uses_font(SC_REGULAR));
-        assert!(engine.uses_font(KR_REGULAR));
+        assert!(!engine.used[LATIN_REGULAR].is_empty());
+        assert!(!engine.used[SC_REGULAR].is_empty());
+        assert!(!engine.used[KR_REGULAR].is_empty());
+    }
+
+    #[test]
+    fn missing_chars_are_recorded_and_supported_text_is_clean() {
+        let mut engine = TextEngine::new();
+        let _ = engine.encode("Hello 😀 مرحبا", Style::Regular);
+        let missing = engine.missing_chars();
+        assert!(missing.contains(&'😀'), "emoji not recorded: {missing:?}");
+        assert!(missing.contains(&'م'), "Arabic not recorded: {missing:?}");
+        let mut sorted = missing.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(missing, sorted, "missing chars must be sorted and unique");
+
+        let mut clean = TextEngine::new();
+        let _ = clean.encode("Mixed José Дмитрий 李华 한글 ?", Style::Regular);
+        assert!(
+            clean.missing_chars().is_empty(),
+            "supported text and a real ? must not warn: {:?}",
+            clean.missing_chars()
+        );
     }
 
     #[test]
@@ -521,5 +526,31 @@ mod tests {
         assert!(encoded.starts_with("<FEFF"));
         assert!(encoded.contains("674E"));
         assert!(encoded.contains("534E"));
+    }
+
+    #[test]
+    fn metadata_uses_utf16_for_non_ascii_text() {
+        // Curly apostrophe and em dash are not PDFDocEncoding, so they must not
+        // be written as WinAnsi literal escapes (0x92 reads as a trademark sign).
+        let name = pdf_text_string("O’Brien");
+        assert!(name.starts_with("<FEFF"));
+        assert!(name.ends_with('>'));
+        assert!(name.contains("004F"), "missing O: {name}");
+        assert!(name.contains("2019"), "missing curly apostrophe: {name}");
+        assert!(name.contains("0042"), "missing B: {name}");
+        assert!(!name.contains("\\222"));
+
+        assert_eq!(pdf_text_string("—"), "<FEFF2014>");
+        assert_eq!(pdf_text_string("é"), "<FEFF00E9>");
+        assert_eq!(pdf_text_string("Alex Sample"), "(Alex Sample)");
+
+        let info = info_object(&PdfInfo {
+            title: "O’Brien — Résumé".to_string(),
+            author: "Alex Sample".to_string(),
+        });
+        let info = String::from_utf8(info).expect("info object must be UTF-8");
+        assert!(info.contains("/Title <FEFF"), "title not UTF-16BE: {info}");
+        assert!(info.contains("/Author (Alex Sample)"), "author not literal: {info}");
+        assert!(!info.contains("\\222"));
     }
 }
