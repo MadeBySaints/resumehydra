@@ -200,11 +200,14 @@ fn run(command: Command) -> Result<(), String> {
             let format = Format::parse(&format).ok_or_else(|| {
                 format!("unknown format {format:?}; use one of: {FORMAT_NAMES}")
             })?;
-            let bytes =
-                export::export(&doc, format).map_err(|e| format!("export failed: {e}"))?;
+            let (bytes, warning) = export::export_with_warnings(&doc, format)
+                .map_err(|e| format!("export failed: {e}"))?;
             let out = out.unwrap_or_else(|| default_export_path(&file, format));
             write_creating_parents(&out, &bytes)?;
             println!("Wrote {}", out.display());
+            if let Some(message) = warning.message() {
+                eprintln!("Warning: {message}");
+            }
             Ok(())
         }
         Command::Import { source, out } => {

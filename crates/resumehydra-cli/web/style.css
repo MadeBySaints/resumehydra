@@ -887,6 +887,10 @@ textarea.input {
   border-left-color: var(--gem);
 }
 
+.toast-warning {
+  border-left-color: var(--warn);
+}
+
 .toast-msg {
   font-size: 13px;
   color: var(--text);

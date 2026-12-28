@@ -9,7 +9,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use super::docx::xml_escape;
 use super::pdf_text::{write_pdf, PdfInfo, Style, TextEngine};
-use super::ExportError;
+use super::{ExportError, ExportWarning};
 use crate::cover::{self, CoverLetter};
 
 /// Export formats offered for a cover letter.
@@ -59,12 +59,20 @@ impl CoverFormat {
 
 /// Render a full cover letter in the requested format.
 pub fn export(doc: &CoverLetter, format: CoverFormat) -> Result<Vec<u8>, ExportError> {
+    export_with_warnings(doc, format).map(|(bytes, _)| bytes)
+}
+
+/// Render a full cover letter and report any missing-glyph warning.
+pub fn export_with_warnings(
+    doc: &CoverLetter,
+    format: CoverFormat,
+) -> Result<(Vec<u8>, ExportWarning), ExportError> {
     match format {
-        CoverFormat::Pdf => render_pdf(doc),
-        CoverFormat::Docx => render_docx(doc),
-        CoverFormat::Txt => Ok(render_txt(doc).into_bytes()),
-        CoverFormat::Md => Ok(render_md(doc).into_bytes()),
-        CoverFormat::Html => Ok(render_html(doc).into_bytes()),
+        CoverFormat::Pdf => render_pdf_with_warnings(doc),
+        CoverFormat::Docx => render_docx(doc).map(|bytes| (bytes, ExportWarning::default())),
+        CoverFormat::Txt => Ok((render_txt(doc).into_bytes(), ExportWarning::default())),
+        CoverFormat::Md => Ok((render_md(doc).into_bytes(), ExportWarning::default())),
+        CoverFormat::Html => Ok((render_html(doc).into_bytes(), ExportWarning::default())),
     }
 }
 
@@ -647,7 +655,9 @@ fn number(value: f32) -> String {
     }
 }
 
-fn render_pdf(doc: &CoverLetter) -> Result<Vec<u8>, ExportError> {
+fn render_pdf_with_warnings(
+    doc: &CoverLetter,
+) -> Result<(Vec<u8>, ExportWarning), ExportError> {
     let layout = compose_pdf(doc);
     let name = clean(&doc.full_name);
     let info = PdfInfo {
@@ -658,7 +668,11 @@ fn render_pdf(doc: &CoverLetter) -> Result<Vec<u8>, ExportError> {
             name
         },
     };
-    write_pdf(&layout.pages, &layout.fonts, PAGE_W, PAGE_H, &info)
+    let bytes = write_pdf(&layout.pages, &layout.fonts, PAGE_W, PAGE_H, &info)?;
+    let warning = ExportWarning {
+        missing_chars: layout.fonts.missing_chars(),
+    };
+    Ok((bytes, warning))
 }
 
 fn compose_pdf(doc: &CoverLetter) -> Layout {
@@ -932,6 +946,25 @@ mod tests {
         assert!(long_pdf.matches("/Type /Page /Parent").count() >= 2);
         let long_text = extracted_text(&long_bytes);
         assert!(long_text.contains("Paragraph number 160"));
+    }
+
+    #[test]
+    fn missing_glyphs_in_a_cover_letter_pdf_produce_a_warning() {
+        let mut doc = sample_letter();
+        doc.body = "Dear Hiring Manager,\n\nHello 😀 مرحبا\n\nSincerely,\nAlex Sample".into();
+        let (_, warning) = export_with_warnings(&doc, CoverFormat::Pdf).unwrap();
+        assert!(warning.missing_chars.contains(&'😀'));
+        assert!(warning.missing_chars.contains(&'م'));
+        assert!(warning.message().is_some());
+
+        let clean = sample_letter();
+        let (_, warning) = export_with_warnings(&clean, CoverFormat::Pdf).unwrap();
+        assert!(warning.is_empty());
+        assert!(warning.message().is_none());
+        let (_, txt) = export_with_warnings(&doc, CoverFormat::Txt).unwrap();
+        assert!(txt.is_empty());
+        let (_, docx) = export_with_warnings(&doc, CoverFormat::Docx).unwrap();
+        assert!(docx.is_empty());
     }
 
     #[test]

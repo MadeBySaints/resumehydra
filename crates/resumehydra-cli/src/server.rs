@@ -220,6 +220,29 @@ fn respond(
     status
 }
 
+const EXPORT_WARNING_HEADER: &str = "X-ResumeHydra-Warning";
+
+fn respond_file(
+    request: Request,
+    status: u16,
+    content_type: &str,
+    body: Vec<u8>,
+    disposition: &str,
+    warning: Option<&str>,
+) -> u16 {
+    let mut response = base_headers(
+        Response::from_data(body)
+            .with_status_code(status)
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("Content-Disposition", disposition)),
+    );
+    if let Some(message) = warning {
+        response = response.with_header(header(EXPORT_WARNING_HEADER, message));
+    }
+    let _ = request.respond(response);
+    status
+}
+
 fn respond_json<T: Serialize>(request: Request, status: u16, value: &T) -> u16 {
     match serde_json::to_vec(value) {
         Ok(body) => respond(request, status, "application/json; charset=utf-8", body, None),
@@ -609,16 +632,18 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
                 Ok(doc) => doc,
                 Err(e) => return respond_error(request, 500, e),
             };
-            match export::export(&doc, format) {
-                Ok(bytes) => {
+            match export::export_with_warnings(&doc, format) {
+                Ok((bytes, warning)) => {
                     let filename = format!("{}.{}", file_stem(&doc), format.extension());
                     let disposition = format!("attachment; filename=\"{filename}\"");
-                    respond(
+                    let message = warning.message();
+                    respond_file(
                         request,
                         200,
                         format.mime(),
                         bytes,
-                        Some(("Content-Disposition", disposition.as_str())),
+                        &disposition,
+                        message.as_deref(),
                     )
                 }
                 Err(e) => respond_error(request, 500, format!("export failed: {e}")),
@@ -972,17 +997,19 @@ fn route(store: &Store, port: u16, raw_url: &str, mut request: Request) -> u16 {
                 Ok(doc) => doc,
                 Err((status, message)) => return respond_error(request, status, message),
             };
-            match cover_export::export(&doc, format) {
-                Ok(bytes) => {
+            match cover_export::export_with_warnings(&doc, format) {
+                Ok((bytes, warning)) => {
                     let stem = cover::export_file_stem(&doc).replace('"', "");
                     let filename = format!("{}.{}", stem, format.extension());
                     let disposition = format!("attachment; filename=\"{filename}\"");
-                    respond(
+                    let message = warning.message();
+                    respond_file(
                         request,
                         200,
                         format.mime(),
                         bytes,
-                        Some(("Content-Disposition", disposition.as_str())),
+                        &disposition,
+                        message.as_deref(),
                     )
                 }
                 Err(e) => respond_error(request, 500, format!("export failed: {e}")),

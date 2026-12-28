@@ -4,10 +4,13 @@
 //! wrapping and page breaks. This module measures text with bundled Noto Sans
 //! fonts, picks a font for each character (Latin, then Chinese/Japanese, then
 //! Korean), collects the glyphs a document uses, subsets the fonts, and writes
-//! a PDF with embedded Type0/CID fonts and a ToUnicode map. That keeps text in
-//! any language readable, copyable and searchable in the exported file.
+//! a PDF with embedded Type0/CID fonts and a ToUnicode map. Text in the
+//! supported scripts (accented Latin, Cyrillic, Chinese, Japanese, Korean)
+//! stays readable, copyable and searchable. Characters no bundled font has
+//! (for example Arabic, Hebrew, Thai, Devanagari or emoji) become `?` and are
+//! recorded in `TextEngine::missing_chars` so callers can warn the user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use subsetter::{subset, GlyphRemapper};
 use ttf_parser::{Face, GlyphId};
@@ -73,6 +76,7 @@ impl Style {
 pub struct TextEngine {
     faces: Vec<Face<'static>>,
     used: Vec<BTreeMap<u16, char>>,
+    missing: BTreeSet<char>,
 }
 
 fn spacing(ch: char) -> char {
@@ -91,6 +95,7 @@ impl TextEngine {
         Self {
             faces,
             used: vec![BTreeMap::new(); FONT_FILES.len()],
+            missing: BTreeSet::new(),
         }
     }
 
@@ -141,7 +146,11 @@ impl TextEngine {
     pub fn encode(&mut self, text: &str, style: Style) -> Vec<(usize, String)> {
         let mut runs: Vec<(usize, String)> = Vec::new();
         for ch in text.chars() {
-            let (index, gid, shown) = self.lookup(spacing(ch), style);
+            let original = spacing(ch);
+            let (index, gid, shown) = self.lookup(original, style);
+            if shown == '?' && original != '?' {
+                self.missing.insert(original);
+            }
             self.used[index].entry(gid).or_insert(shown);
             match runs.last_mut() {
                 Some((last, hex)) if *last == index => {
@@ -151,6 +160,11 @@ impl TextEngine {
             }
         }
         runs
+    }
+
+    /// Characters that have no glyph in any bundled font, in sorted order.
+    pub fn missing_chars(&self) -> Vec<char> {
+        self.missing.iter().copied().collect()
     }
 }
 
@@ -481,6 +495,27 @@ mod tests {
         assert!(!engine.used[LATIN_REGULAR].is_empty());
         assert!(!engine.used[SC_REGULAR].is_empty());
         assert!(!engine.used[KR_REGULAR].is_empty());
+    }
+
+    #[test]
+    fn missing_chars_are_recorded_and_supported_text_is_clean() {
+        let mut engine = TextEngine::new();
+        let _ = engine.encode("Hello 😀 مرحبا", Style::Regular);
+        let missing = engine.missing_chars();
+        assert!(missing.contains(&'😀'), "emoji not recorded: {missing:?}");
+        assert!(missing.contains(&'م'), "Arabic not recorded: {missing:?}");
+        let mut sorted = missing.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(missing, sorted, "missing chars must be sorted and unique");
+
+        let mut clean = TextEngine::new();
+        let _ = clean.encode("Mixed José Дмитрий 李华 한글 ?", Style::Regular);
+        assert!(
+            clean.missing_chars().is_empty(),
+            "supported text and a real ? must not warn: {:?}",
+            clean.missing_chars()
+        );
     }
 
     #[test]
