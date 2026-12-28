@@ -7,7 +7,7 @@ version = "0.6.1"
 edition = "2021"
 license = "MIT"
 authors = ["Hydra Software"]
-rust-version = "1.85"
+rust-version = "1.92"
 
 [profile.release]
 lto = true
