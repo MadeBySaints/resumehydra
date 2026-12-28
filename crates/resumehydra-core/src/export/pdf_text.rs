@@ -152,11 +152,6 @@ impl TextEngine {
         }
         runs
     }
-
-    /// True when the document uses at least one glyph from the given font slot.
-    pub fn uses_font(&self, index: usize) -> bool {
-        self.used.get(index).map(|glyphs| !glyphs.is_empty()).unwrap_or(false)
-    }
 }
 
 /// Document metadata written to the PDF information dictionary.
@@ -364,46 +359,21 @@ fn embed_font(
     Ok(type0_id)
 }
 
-// WinAnsi code for a character in PDF metadata strings, if it has one.
-fn winansi_byte(ch: char) -> Option<u8> {
-    match ch {
-        ' '..='~' => Some(ch as u8),
-        '\u{00A0}'..='\u{00FF}' => Some(ch as u8),
-        '\u{2018}' => Some(0x91),
-        '\u{2019}' => Some(0x92),
-        '\u{201C}' => Some(0x93),
-        '\u{201D}' => Some(0x94),
-        '\u{2022}' => Some(0x95),
-        '\u{2013}' => Some(0x96),
-        '\u{2014}' => Some(0x97),
-        '\u{2026}' => Some(0x85),
-        '\u{20AC}' => Some(0x80),
-        '\u{2122}' => Some(0x99),
-        '\u{0160}' => Some(0x8A),
-        '\u{0161}' => Some(0x9A),
-        '\u{017D}' => Some(0x8E),
-        '\u{017E}' => Some(0x9E),
-        '\u{0152}' => Some(0x8C),
-        '\u{0153}' => Some(0x9C),
-        '\u{0178}' => Some(0x9F),
-        _ => None,
-    }
-}
-
-// PDF text string: a readable literal for WinAnsi text, otherwise UTF-16BE
-// with a byte-order mark so non-Latin names stay intact in the metadata.
+// PDF text string: a readable literal for printable ASCII text, otherwise
+// UTF-16BE with a byte-order mark so any other characters (accented letters,
+// typographic quotes, dashes and non-Latin names) stay intact in the metadata.
+// PDF text strings use PDFDocEncoding, not WinAnsi, so non-ASCII bytes must not
+// be written as literal escapes.
 fn pdf_text_string(text: &str) -> String {
-    if text.chars().all(|ch| winansi_byte(ch).is_some()) {
+    if text.chars().all(|ch| matches!(ch, ' '..='~')) {
         let mut out = String::with_capacity(text.len() + 2);
         out.push('(');
         for ch in text.chars() {
-            let byte = winansi_byte(ch).unwrap_or(b'?');
-            match byte {
-                b'(' => out.push_str("\\("),
-                b')' => out.push_str("\\)"),
-                b'\\' => out.push_str("\\\\"),
-                32..=126 => out.push(byte as char),
-                _ => out.push_str(&format!("\\{byte:03o}")),
+            match ch {
+                '(' => out.push_str("\\("),
+                ')' => out.push_str("\\)"),
+                '\\' => out.push_str("\\\\"),
+                _ => out.push(ch),
             }
         }
         out.push(')');
@@ -508,9 +478,9 @@ mod tests {
         assert!(engine.text_width("Hello", Style::Regular, 10.0) > 0.0);
         assert!(engine.text_width("李华", Style::Regular, 10.0) > 0.0);
         let _ = engine.encode("Mixed José Дмитрий 李华 한글", Style::Regular);
-        assert!(engine.uses_font(LATIN_REGULAR));
-        assert!(engine.uses_font(SC_REGULAR));
-        assert!(engine.uses_font(KR_REGULAR));
+        assert!(!engine.used[LATIN_REGULAR].is_empty());
+        assert!(!engine.used[SC_REGULAR].is_empty());
+        assert!(!engine.used[KR_REGULAR].is_empty());
     }
 
     #[test]
@@ -521,5 +491,31 @@ mod tests {
         assert!(encoded.starts_with("<FEFF"));
         assert!(encoded.contains("674E"));
         assert!(encoded.contains("534E"));
+    }
+
+    #[test]
+    fn metadata_uses_utf16_for_non_ascii_text() {
+        // Curly apostrophe and em dash are not PDFDocEncoding, so they must not
+        // be written as WinAnsi literal escapes (0x92 reads as a trademark sign).
+        let name = pdf_text_string("O’Brien");
+        assert!(name.starts_with("<FEFF"));
+        assert!(name.ends_with('>'));
+        assert!(name.contains("004F"), "missing O: {name}");
+        assert!(name.contains("2019"), "missing curly apostrophe: {name}");
+        assert!(name.contains("0042"), "missing B: {name}");
+        assert!(!name.contains("\\222"));
+
+        assert_eq!(pdf_text_string("—"), "<FEFF2014>");
+        assert_eq!(pdf_text_string("é"), "<FEFF00E9>");
+        assert_eq!(pdf_text_string("Alex Sample"), "(Alex Sample)");
+
+        let info = info_object(&PdfInfo {
+            title: "O’Brien — Résumé".to_string(),
+            author: "Alex Sample".to_string(),
+        });
+        let info = String::from_utf8(info).expect("info object must be UTF-8");
+        assert!(info.contains("/Title <FEFF"), "title not UTF-16BE: {info}");
+        assert!(info.contains("/Author (Alex Sample)"), "author not literal: {info}");
+        assert!(!info.contains("\\222"));
     }
 }
