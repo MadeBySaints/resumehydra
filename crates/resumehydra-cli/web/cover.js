@@ -823,8 +823,8 @@
     link.click();
     link.remove();
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-    setStatus(statusNode, 'Saved "' + filename + '" to your Downloads folder.', 'ok');
-    showToast('Saved "' + filename + '" to your Downloads folder.', 'info');
+    setStatus(statusNode, 'Download started \u2014 check your browser\'s download folder.', '');
+    showToast('Download started \u2014 check your browser\'s download folder.', 'info');
   }
 
   async function saveFile() {

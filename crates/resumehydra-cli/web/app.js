@@ -1378,7 +1378,7 @@
     const info = EXPORT_FORMATS[format] || {};
     const ext = info.ext || 'dat';
     if (typeof window.showSaveFilePicker === 'function') {
-      let handle;
+      let handle = null;
       try {
         handle = await window.showSaveFilePicker({
           suggestedName: filename,
@@ -1390,21 +1390,24 @@
           showToast('Export cancelled.', 'info');
           return;
         }
-        throw err;
+        // The picker is unavailable or blocked: use the download fallback below.
+        handle = null;
       }
-      let writable = null;
-      try {
-        writable = await handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-      } catch (err) {
-        if (writable && typeof writable.abort === 'function') {
-          try { await writable.abort(); } catch (abortErr) { /* keep the write error */ }
+      if (handle) {
+        let writable = null;
+        try {
+          writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+        } catch (err) {
+          if (writable && typeof writable.abort === 'function') {
+            try { await writable.abort(); } catch (abortErr) { /* keep the write error */ }
+          }
+          throw new Error('Could not write the file: ' + (err && err.message ? err.message : 'unknown error'));
         }
-        throw new Error('Could not write the file: ' + (err && err.message ? err.message : 'unknown error'));
+        showToast('Saved "' + (handle.name || filename) + '".', 'info');
+        return;
       }
-      showToast('Saved "' + (handle.name || filename) + '".', 'info');
-      return;
     }
     const url = URL.createObjectURL(blob);
     const link = el('a', {
@@ -1417,7 +1420,7 @@
     link.click();
     link.remove();
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    showToast('Exported ' + filename + ' to your Downloads folder.', 'info');
+    showToast('Download started \u2014 check your browser\'s download folder.', 'info');
   }
 
   async function exportResume(format) {
