@@ -51,6 +51,8 @@ const SUSPICIOUS_PHRASES: &[&str] = &[
 ];
 
 const STOP_WORDS: &[&str] = &[
+    "an", "as", "at", "be", "by", "do", "if", "in", "is", "it", "me", "my", "no", "of", "on",
+    "or", "so", "to", "up", "us", "we",
     "the", "and", "for", "with", "you", "your", "yours", "our", "ours", "are", "was", "were",
     "been", "being", "will", "would", "shall", "should", "can", "could", "may", "might", "must",
     "have", "has", "had", "this", "that", "these", "those", "they", "them", "their", "there",
@@ -856,8 +858,10 @@ fn posting_terms(posting: &str) -> Vec<String> {
             .trim_matches(|c: char| c == '.')
             .to_lowercase();
         let len = term.chars().count();
-        let has_symbol = term.chars().any(|c| c == '+' || c == '#');
-        if (len < 3 && !has_symbol) || len < 2 || !term.chars().any(|c| c.is_alphabetic()) {
+        // Keep C++, C# and similar intact; keep 2-letter terms with a letter
+        // ("Go", "AI", ...) and the single-letter languages "R" and "C".
+        let one_letter_language = matches!(term.as_str(), "r" | "c");
+        if !term.chars().any(|c| c.is_alphabetic()) || (len < 2 && !one_letter_language) {
             continue;
         }
         if STOP_WORDS.contains(&term.as_str()) {
@@ -902,12 +906,10 @@ fn first_match(lower_haystack: &str, term: &str) -> Option<usize> {
     if term.is_empty() {
         return None;
     }
-    for (idx, _) in lower_haystack.match_indices(term) {
-        if boundary_ok(lower_haystack, idx, idx + term.len(), term) {
-            return Some(idx);
-        }
-    }
-    None
+    lower_haystack
+        .match_indices(term)
+        .find(|&(idx, _)| boundary_ok(lower_haystack, idx, idx + term.len(), term))
+        .map(|(idx, _)| idx)
 }
 
 fn count_term(lower_haystack: &str, term: &str) -> usize {
@@ -1335,5 +1337,53 @@ mod tests {
         let hits = keyword_match(&doc, "Docker Docker Docker Rust Rust Git");
         let terms: Vec<&str> = hits.iter().map(|h| h.term.as_str()).collect();
         assert_eq!(terms, vec!["docker", "rust", "git"]);
+    }
+
+    #[test]
+    fn posting_terms_keeps_short_tech_terms() {
+        let terms = posting_terms("Go AI R C C++ C# to in the and Python");
+        assert!(terms.iter().any(|t| t == "go"));
+        assert!(terms.iter().any(|t| t == "ai"));
+        assert!(terms.iter().any(|t| t == "r"));
+        assert!(terms.iter().any(|t| t == "c"));
+        assert!(terms.iter().any(|t| t == "c++"));
+        assert!(terms.iter().any(|t| t == "c#"));
+        assert!(terms.iter().any(|t| t == "python"));
+        assert!(!terms
+            .iter()
+            .any(|t| t == "to" || t == "in" || t == "the" || t == "and"));
+    }
+
+    #[test]
+    fn keyword_match_finds_short_terms() {
+        let mut doc = clean_doc();
+        doc.skills[0].keywords = vec![
+            "Go".into(),
+            "AI".into(),
+            "R".into(),
+            "C".into(),
+            "Python".into(),
+        ];
+        let hits = keyword_match(&doc, "Go AI R C Python");
+        let by_term = |term: &str| hits.iter().find(|h| h.term == term).expect(term);
+        assert!(by_term("go").found);
+        assert_eq!(by_term("go").count, 1);
+        assert!(by_term("ai").found);
+        assert!(by_term("r").found);
+        assert!(by_term("c").found);
+        assert!(by_term("python").found);
+        assert_eq!(by_term("python").count, 1);
+    }
+
+    #[test]
+    fn short_keywords_respect_word_boundaries() {
+        let mut doc = clean_doc();
+        doc.skills[0].keywords = vec!["Rust".into(), "Google".into()];
+        let hits = keyword_match(&doc, "R Go");
+        let by_term = |term: &str| hits.iter().find(|h| h.term == term).expect(term);
+        assert!(!by_term("r").found);
+        assert_eq!(by_term("r").count, 0);
+        assert!(!by_term("go").found);
+        assert_eq!(by_term("go").count, 0);
     }
 }
