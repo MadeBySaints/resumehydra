@@ -189,7 +189,7 @@
   function showToast(message, kind) {
     const host = document.getElementById('toasts');
     if (!host) return;
-    const type = kind === 'error' ? 'error' : 'info';
+    const type = kind === 'error' ? 'error' : kind === 'warning' ? 'warning' : 'info';
     const toast = el('div', { class: 'toast toast-' + type, role: type === 'error' ? 'alert' : 'status' },
       el('span', { class: 'toast-msg', text: message }),
       el('button', {
@@ -201,7 +201,7 @@
       })
     );
     host.appendChild(toast);
-    const timeout = type === 'error' ? 9000 : 4500;
+    const timeout = type === 'error' || type === 'warning' ? 9000 : 4500;
     window.setTimeout(function () { if (toast.isConnected) toast.remove(); }, timeout);
   }
 
@@ -863,6 +863,7 @@
         body: JSON.stringify(state.doc),
       });
       if (!response.ok) throw new Error(await errorMessage(response));
+      const warning = (response.headers.get('X-ResumeHydra-Warning') || '').trim();
       const bytes = await response.arrayBuffer();
       const blob = new Blob([bytes], { type: meta.mime });
 
@@ -873,8 +874,10 @@
         const savedName = pickerHandle.name || filename;
         setStatus(statusNode, 'Saved to "' + savedName + '".', 'ok');
         showToast('Saved "' + savedName + '".', 'info');
+        if (warning) showToast(warning, 'warning');
       } else {
         fallbackDownload(blob, filename, statusNode);
+        if (warning) showToast(warning, 'warning');
       }
     } catch (err) {
       const message = err && err.message ? err.message : 'Could not save the file.';
