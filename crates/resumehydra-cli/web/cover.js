@@ -98,11 +98,14 @@
     loaded: false,
     loading: null,
     bodyDirty: false,
+    templateBody: null,
     buildTimer: null,
     buildSeq: 0,
     saveTimer: null,
     draftSaving: false,
     draftQueued: false,
+    draftDirty: false,
+    savePromise: null,
     aiConfig: null,
     aiBusy: false,
     previousBody: null,
@@ -219,7 +222,30 @@
     node.classList.toggle('is-busy', kind === 'busy');
   }
 
+  function bodyEdited() {
+    if (!state.doc) return false;
+    const body = String(state.doc.body || '');
+    if (!nonEmpty(body)) return false;
+    if (state.bodyDirty) return true;
+    if (state.templateBody === null) return true;
+    return body !== state.templateBody;
+  }
+
   /* ---------------- templates and fields ---------------- */
+
+  function applyTemplate(templateId) {
+    if (!state.doc) return;
+    state.doc.template = templateId;
+    state.bodyDirty = false;
+    state.templateBody = null;
+    clearTimeout(state.buildTimer);
+    state.buildTimer = null;
+    renderTemplates();
+    renderPreview();
+    buildLetter().then(function () {
+      scheduleDraftSave();
+    });
+  }
 
   function renderTemplates() {
     if (!els.templates) return;
@@ -238,14 +264,10 @@
       );
       button.addEventListener('click', function () {
         if (!state.doc || state.doc.template === tpl.id) return;
-        state.doc.template = tpl.id;
-        state.bodyDirty = false;
-        clearTimeout(state.buildTimer);
-        state.buildTimer = null;
-        renderTemplates();
-        renderPreview();
-        buildLetter();
-        scheduleDraftSave();
+        if (bodyEdited() && !window.confirm('Replace your edited letter text with the "' + (tpl.name || tpl.id) + '" template?')) {
+          return;
+        }
+        applyTemplate(tpl.id);
       });
       els.templates.appendChild(button);
     });
@@ -327,7 +349,9 @@
         && !nonEmpty(raw.updated_at) && !nonEmpty(raw.full_name) && !nonEmpty(raw.company_name) && !nonEmpty(raw.body);
       state.doc = normalizeDoc(raw);
       state.bodyDirty = false;
+      state.templateBody = null;
       state.previousBody = null;
+      state.draftDirty = false;
       buildFields();
       renderTemplates();
       syncFieldValues();
@@ -412,7 +436,7 @@
   }
 
   async function buildLetter() {
-    if (!state.doc || state.bodyDirty) return;
+    if (!state.doc || state.bodyDirty) return false;
     const seq = state.buildSeq + 1;
     state.buildSeq = seq;
     const doc = state.doc;
@@ -424,20 +448,25 @@
       });
       if (!response.ok) throw new Error(await errorMessage(response));
       const data = await response.json();
-      if (state.doc !== doc || state.bodyDirty || seq !== state.buildSeq) return;
+      if (state.doc !== doc || state.bodyDirty || seq !== state.buildSeq) return false;
       if (data && typeof data.body === 'string') {
         state.doc.body = data.body;
+        state.templateBody = data.body;
         if (els.body) els.body.value = data.body;
         renderPreview();
         scheduleDraftSave();
+        return true;
       }
+      return false;
     } catch (err) {
       showToast('Could not build the cover letter: ' + err.message, 'error');
+      return false;
     }
   }
 
   function scheduleDraftSave() {
     if (!state.doc) return;
+    state.draftDirty = true;
     setStatus(els.draftStatus, 'Unsaved changes', 'busy');
     clearTimeout(state.saveTimer);
     state.saveTimer = window.setTimeout(function () {
@@ -446,45 +475,88 @@
     }, 900);
   }
 
-  async function saveDraft() {
-    clearTimeout(state.saveTimer);
-    state.saveTimer = null;
-    if (!state.doc) return;
-    if (state.draftSaving) {
-      state.draftQueued = true;
-      return;
-    }
+  function draftSnapshot() {
     const snapshot = JSON.parse(JSON.stringify(state.doc));
     if (!nonEmpty(snapshot.title)) {
       const company = nonEmpty(snapshot.company_name);
       snapshot.title = company ? 'Cover letter - ' + company : 'Cover letter';
     }
+    return snapshot;
+  }
+
+  function saveDraft() {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+    if (!state.doc) return Promise.resolve(true);
+    if (state.draftSaving) {
+      state.draftQueued = true;
+      return state.savePromise || Promise.resolve(true);
+    }
+    const snapshot = draftSnapshot();
     state.draftSaving = true;
+    state.draftQueued = false;
     setStatus(els.draftStatus, 'Saving\u2026', 'busy');
+    let ok = true;
+    const request = (async function () {
+      try {
+        const response = await fetch('/api/cover-letter', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(snapshot),
+        });
+        if (!response.ok) throw new Error(await errorMessage(response));
+        const saved = await response.json();
+        if (state.doc && saved && typeof saved === 'object') {
+          if (saved.id) state.doc.id = saved.id;
+          if (saved.updated_at) state.doc.updated_at = saved.updated_at;
+          if (saved.title) state.doc.title = saved.title;
+        }
+        if (!state.draftQueued) {
+          state.draftDirty = false;
+          setStatus(els.draftStatus, 'Draft saved', 'ok');
+        }
+      } catch (err) {
+        ok = false;
+        setStatus(els.draftStatus, 'Save failed', 'error');
+        showToast('Could not save the cover letter draft: ' + err.message, 'error');
+      } finally {
+        state.draftSaving = false;
+        state.savePromise = null;
+        if (state.draftQueued) {
+          state.draftQueued = false;
+          scheduleDraftSave();
+        }
+      }
+    })();
+    state.savePromise = request;
+    return request.then(function () { return ok; });
+  }
+
+  async function flushDraft() {
+    if (!state.doc) return;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      clearTimeout(state.saveTimer);
+      state.saveTimer = null;
+      if (state.draftSaving && state.savePromise) {
+        try { await state.savePromise; } catch (err) { /* handled in saveDraft */ }
+      }
+      if (!state.draftDirty) return;
+      await saveDraft();
+    }
+  }
+
+  function flushDraftKeepalive() {
+    if (!state.doc || !state.draftDirty) return;
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
     try {
-      const response = await fetch('/api/cover-letter', {
+      fetch('/api/cover-letter', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(snapshot),
-      });
-      if (!response.ok) throw new Error(await errorMessage(response));
-      const saved = await response.json();
-      if (state.doc && saved && typeof saved === 'object') {
-        if (saved.id) state.doc.id = saved.id;
-        if (saved.updated_at) state.doc.updated_at = saved.updated_at;
-        if (saved.title) state.doc.title = saved.title;
-      }
-      setStatus(els.draftStatus, 'Draft saved', 'ok');
-    } catch (err) {
-      setStatus(els.draftStatus, 'Save failed', 'error');
-      showToast('Could not save the cover letter draft: ' + err.message, 'error');
-    } finally {
-      state.draftSaving = false;
-      if (state.draftQueued) {
-        state.draftQueued = false;
-        scheduleDraftSave();
-      }
-    }
+        body: JSON.stringify(draftSnapshot()),
+        keepalive: true,
+      }).catch(function () { /* best effort on page hide or unload */ });
+    } catch (err) { /* best effort on page hide or unload */ }
   }
 
   /* ---------------- resume prefill ---------------- */
@@ -528,6 +600,7 @@
       next.format_version = state.doc.format_version;
       next.body = state.doc.body;
       state.doc = next;
+      state.templateBody = null;
       syncFieldValues();
       renderTemplates();
       renderPreview();
@@ -669,9 +742,12 @@
       renderAiError('No AI provider is connected. Open AI settings and add your own API key.');
       return;
     }
+    const requestBody = state.doc.body || '';
+    const requestTemplate = state.doc.template;
     state.aiBusy = true;
     updateAiControls();
     renderAiStatus('Rewriting\u2026');
+    state.previousBody = null;
     clearAiResult();
     try {
       const resumeId = await resolveResumeId();
@@ -688,6 +764,17 @@
       const data = await response.json();
       if (!data || typeof data.body !== 'string' || !nonEmpty(data.body)) {
         throw new Error('The AI returned an empty cover letter.');
+      }
+      if (!state.doc) throw new Error('The cover letter is not loaded.');
+      const currentBody = state.doc.body || '';
+      const currentTemplate = state.doc.template;
+      if (currentBody !== requestBody || currentTemplate !== requestTemplate) {
+        const replace = window.confirm('The letter changed while the AI was working. Replace your current text with the AI draft?');
+        if (!replace) {
+          renderAiSuccess(data);
+          showToast('Kept your current letter. The AI draft was not applied.', 'info');
+          return;
+        }
       }
       state.previousBody = state.doc.body || '';
       state.doc.body = data.body.trim();
@@ -816,11 +903,18 @@
     });
   }
 
-  function closeCover() {
-    if (!els.dialog || !els.dialog.open) return;
-    if (state.saveTimer) saveDraft();
-    clearTimeout(state.buildTimer);
-    state.buildTimer = null;
+  let closing = false;
+
+  async function closeCover() {
+    if (!els.dialog || !els.dialog.open || closing) return;
+    closing = true;
+    try {
+      clearTimeout(state.buildTimer);
+      state.buildTimer = null;
+      await flushDraft();
+    } finally {
+      closing = false;
+    }
     if (typeof els.dialog.close === 'function') els.dialog.close();
     else els.dialog.removeAttribute('open');
   }
@@ -853,18 +947,23 @@
       if (event.target === els.dialog) closeCover();
     });
     els.dialog.addEventListener('close', function () {
-      if (state.saveTimer) saveDraft();
       clearTimeout(state.buildTimer);
       state.buildTimer = null;
+      if (state.draftDirty || state.saveTimer || state.draftSaving) flushDraft();
     });
 
     if (els.build) {
       els.build.addEventListener('click', function () {
         if (!state.doc) return;
+        if (bodyEdited() && !window.confirm('Replace your edited letter text with the template text?')) {
+          return;
+        }
         state.bodyDirty = false;
         clearTimeout(state.buildTimer);
         state.buildTimer = null;
-        buildLetter();
+        buildLetter().then(function (built) {
+          if (!built) scheduleDraftSave();
+        });
       });
     }
     if (els.useResume) els.useResume.addEventListener('click', function () { useCurrentResume(false); });
@@ -884,6 +983,22 @@
     if (els.saveFile) els.saveFile.addEventListener('click', saveFile);
     if (els.format) els.format.addEventListener('change', function () {
       setStatus(els.saveStatus, '', '');
+    });
+
+    window.addEventListener('beforeunload', function (event) {
+      if (state.doc && (state.draftDirty || state.saveTimer || state.draftSaving)) {
+        flushDraftKeepalive();
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
+    window.addEventListener('pagehide', function () {
+      flushDraftKeepalive();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && state.doc && (state.draftDirty || state.saveTimer || state.draftSaving)) {
+        flushDraft();
+      }
     });
 
     renderTemplates();
